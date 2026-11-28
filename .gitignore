@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+
+# Pipeline work / artifacts
+work/
+tools/
+*.sqlite
+*.sqlite3
+*.sql
+*.sql.gz
+*.zst
+*.zst.*
+*.tar.zst
+*.bin
