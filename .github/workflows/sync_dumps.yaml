@@ -1,0 +1,90 @@
+name: Sync Wikimedia Dumps
+
+on:
+  schedule:
+    - cron: "17 17 * * 2,6"
+  workflow_dispatch:
+    inputs:
+      langs:
+        description: "Comma-separated language codes or 'all'"
+        required: false
+        default: "all"
+        type: string
+      force:
+        description: "Rebuild even if release tag already exists"
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      has_targets: ${{ steps.plan.outputs.has_targets }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          python-version: "3.15"
+
+      - name: Resolve dump matrix
+        id: plan
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: uv run wiki-pipeline plan --config languages.toml --langs "${{ inputs.langs || 'all' }}" ${{ inputs.force && '--force' || '' }} --github-output "$GITHUB_OUTPUT"
+
+  sync:
+    needs: plan
+    if: needs.plan.outputs.has_targets == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        target: ${{ fromJson(needs.plan.outputs.matrix) }}
+    steps:
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@v2.0.0
+        with:
+          swap-storage: true
+          android: true
+          dotnet: true
+          haskell: true
+
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          python-version: "3.15"
+
+      - name: Start MySQL 9.7 LTS
+        uses: shogo82148/actions-setup-mysql@v1
+        with:
+          mysql-version: "9.7"
+          root-password: root
+          my-cnf: |
+            innodb_doublewrite=0
+            disable_log_bin
+            innodb_log_writer_threads=OFF
+            innodb_dedicated_server=ON
+            innodb_flush_log_at_trx_commit=2
+            sync_binlog=0
+            local_infile=1
+
+      - name: Fetch prebuilt Rust tools
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: uv run --with duckdb wiki-pipeline fetch-tools --config languages.toml --out-dir ./tools
+
+      - name: Process language dump and publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: uv run --with duckdb wiki-pipeline run-lang --config languages.toml --lang "${{ matrix.target.lang }}" --date "${{ matrix.target.date }}" --tools-dir ./tools --work-dir ./work
