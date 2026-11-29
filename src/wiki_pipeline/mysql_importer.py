@@ -8,7 +8,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from wiki_pipeline.mysql_ddl import IndexDefinition, rewrite_sql_dump_binary_stream
+from wiki_pipeline.mysql_ddl import rewrite_sql_dump_binary_stream
 
 
 @dataclass(frozen=True)
@@ -170,8 +170,8 @@ def import_sql_gz_into_mysql(
     user: str,
     password: str,
     database: str,
-) -> tuple[str, list[IndexDefinition], float]:
-    """`gzip -dc` を前処理しつつ `mysql` へ投入し、テーブル名・索引・所要時間を返す。"""
+) -> tuple[str, float]:
+    """`gzip -dc` を前処理しつつ `mysql` へ投入し、テーブル名・所要時間を返す。"""
     import_start_time = time.monotonic()
     gzip_process = subprocess.Popen(
         ["gzip", "-dc", str(sql_gz_path)],
@@ -193,9 +193,7 @@ def import_sql_gz_into_mysql(
         raise RuntimeError("mysql subprocess pipes were not opened")
 
     try:
-        detected_table, indexes = rewrite_sql_dump_binary_stream(
-            gzip_process.stdout, mysql_process.stdin
-        )
+        detected_table = rewrite_sql_dump_binary_stream(gzip_process.stdout, mysql_process.stdin)
         mysql_process.stdin.close()
     except BaseException:
         gzip_process.kill()
@@ -217,4 +215,4 @@ def import_sql_gz_into_mysql(
         )
 
     import_seconds = time.monotonic() - import_start_time
-    return detected_table or table, indexes, import_seconds
+    return detected_table or table, import_seconds

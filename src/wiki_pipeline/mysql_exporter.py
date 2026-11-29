@@ -1,4 +1,4 @@
-"""MySQL 9.7 LTS から SQLite への高速ストリーミングエクスポートと遅延インデックス構築。"""
+"""MySQL 9.7 LTS から SQLite への高速ストリーミングエクスポート（インデックスなし生テーブル）。"""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from wiki_pipeline.mysql_ddl import create_sqlite_indexes, decode_utf8_or_bytes
+from wiki_pipeline.mysql_ddl import decode_utf8_or_bytes
 from wiki_pipeline.mysql_importer import (
     drop_mysql_database,
     fetch_mysql_columns,
@@ -49,13 +49,13 @@ def convert_sql_gz_via_mysql(
     backend: str = "auto",
     tsv2sqlite_binary: Path | None = None,
 ) -> MysqlConversionResult:
-    """`sql_gz_path` を MySQL 9.7 LTS へ投入し、SQLite (`sqlite_path`) へ変換する。"""
+    """`sql_gz_path` を MySQL 9.7 LTS へ投入し、インデックス無し SQLite へ変換する。"""
     start_time = time.monotonic()
     connection_kwargs = {"host": host, "port": port, "user": user, "password": password}
     prepare_mysql_database(**connection_kwargs, database=database)
     try:
         log_progress(f"[{table}] Importing {sql_gz_path.name} into MySQL...")
-        target_table, indexes, import_seconds = import_sql_gz_into_mysql(
+        target_table, import_seconds = import_sql_gz_into_mysql(
             sql_gz_path, table, **connection_kwargs, database=database
         )
         log_progress(f"[{target_table}] Imported into MySQL in {import_seconds:.1f}s")
@@ -84,17 +84,15 @@ def convert_sql_gz_via_mysql(
         else:
             rows = _export_via_mysql_tsv(target_table, columns, sqlite_path, **export_kwargs)
 
-        raw_export_seconds = time.monotonic() - export_start_time
+        export_seconds = time.monotonic() - export_start_time
         log_progress(
-            f"[{target_table}] Exported {rows:,} rows via {used_backend} "
-            f"in {raw_export_seconds:.1f}s"
+            f"[{target_table}] Exported {rows:,} rows via {used_backend} in {export_seconds:.1f}s"
         )
-        create_sqlite_indexes(sqlite_path, indexes)
         return MysqlConversionResult(
             table=target_table,
             rows=rows,
             import_seconds=import_seconds,
-            export_seconds=time.monotonic() - export_start_time,
+            export_seconds=export_seconds,
             total_seconds=time.monotonic() - start_time,
             backend=used_backend,
         )

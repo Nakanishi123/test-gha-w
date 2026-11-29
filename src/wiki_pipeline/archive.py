@@ -116,6 +116,18 @@ def compress_and_split_zst(
     return final_parts
 
 
+def compress_file_zst(input_path: Path, output_path: Path, *, level: int = 3) -> Path:
+    """`input_path` を分割せず単一の `.zst` ファイル (`output_path`) へ圧縮する。"""
+    if not input_path.is_file():
+        raise FileNotFoundError(f"Input file does not exist: {input_path}")
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        ["zstd", "-T0", f"-{level}", "-f", "-o", str(output_path), str(input_path)],
+        check=True,
+    )
+    return output_path
+
+
 def decompress_zst_parts(
     parts: list[Path],
     output_path: Path,

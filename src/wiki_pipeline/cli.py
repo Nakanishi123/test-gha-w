@@ -1,17 +1,18 @@
-"""`wiki-pipeline` CLI エントリポイント（計画生成、ツール取得、言語別パイプライン実行）。"""
+"""`wiki-pipeline` CLI エントリポイント（計画生成、ツール取得、並列変換、最終化、単一言語実行）。"""
 
 from __future__ import annotations
 
 import argparse
-import json
 from collections.abc import Sequence
 from pathlib import Path
 
 from wiki_pipeline.config import PipelineConfig, load_config
-from wiki_pipeline.github_release import download_tools, list_release_tags
+from wiki_pipeline.github_release import download_tools
 from wiki_pipeline.progress import configure_unbuffered_output
 from wiki_pipeline.runner import MysqlConnectionOptions, run_language_pipeline
-from wiki_pipeline.wikimedia import resolve_latest_dump
+from wiki_pipeline.stage_convert import run_convert_table
+from wiki_pipeline.stage_finalize import run_finalize_language
+from wiki_pipeline.stage_plan import run_plan
 
 
 def _parse_bool_flag(raw_value: str) -> bool:
@@ -24,46 +25,41 @@ def _parse_bool_flag(raw_value: str) -> bool:
     raise argparse.ArgumentTypeError(f"Invalid boolean value: {raw_value!r}")
 
 
-def _write_github_outputs(output_path: Path, outputs: dict[str, str]) -> None:
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    with output_path.open("a", encoding="utf-8") as output_file:
-        for key, value in outputs.items():
-            output_file.write(f"{key}={value}\n")
+def _mysql_options_from_args(arguments: argparse.Namespace) -> MysqlConnectionOptions:
+    return MysqlConnectionOptions(
+        host=arguments.mysql_host,
+        port=arguments.mysql_port,
+        user=arguments.mysql_user,
+        password=arguments.mysql_password,
+        database=arguments.mysql_database,
+        backend=arguments.mysql_backend,
+    )
+
+
+def _add_mysql_arguments(subparser: argparse.ArgumentParser) -> None:
+    subparser.add_argument("--mysql-host", default="127.0.0.1")
+    subparser.add_argument("--mysql-port", type=int, default=3306)
+    subparser.add_argument("--mysql-user", default="root")
+    subparser.add_argument("--mysql-password", default="root")
+    subparser.add_argument("--mysql-database", default="wikidb")
+    subparser.add_argument(
+        "--mysql-backend",
+        choices=("auto", "tsv2sqlite", "mysql-tsv"),
+        default="auto",
+    )
 
 
 def command_plan(arguments: argparse.Namespace) -> int:
-    """処理対象となる言語・ダンプ日付の GitHub Actions マトリックスを生成する。"""
+    """処理対象となる言語・テーブル×エンジン別の GitHub Actions マトリックスを生成する。"""
     config: PipelineConfig = load_config(arguments.config)
-    selected = config.selected_languages(arguments.langs)
-    existing_tags = set() if arguments.force else list_release_tags(config.defaults.repo)
-
-    targets: list[dict[str, str]] = []
-    for language_config in selected:
-        resolution = resolve_latest_dump(
-            language_config.wiki,
-            config.defaults.tables,
-            date=arguments.date,
-        )
-        tag = f"{language_config.lang}-{resolution.date}"
-        if arguments.force or tag not in existing_tags:
-            targets.append(
-                {
-                    "lang": language_config.lang,
-                    "wiki": language_config.wiki,
-                    "date": resolution.date,
-                }
-            )
-
-    matrix_json = json.dumps(targets, separators=(",", ":"))
-    has_targets = "true" if targets else "false"
-    print(matrix_json)
-
-    if arguments.github_output:
-        _write_github_outputs(
-            arguments.github_output,
-            {"matrix": matrix_json, "has_targets": has_targets},
-        )
-    return 0
+    return run_plan(
+        config,
+        langs=arguments.langs,
+        date=arguments.date,
+        force=arguments.force,
+        github_output=arguments.github_output,
+        dry_run_release=arguments.dry_run_release,
+    )
 
 
 def command_fetch_tools(arguments: argparse.Namespace) -> int:
@@ -76,17 +72,40 @@ def command_fetch_tools(arguments: argparse.Namespace) -> int:
     return 0
 
 
-def command_run_lang(arguments: argparse.Namespace) -> int:
-    """指定された単一言語のパイプラインを実行する。"""
+def command_convert_table(arguments: argparse.Namespace) -> int:
+    """単一 `(lang, table, engine)` の変換ジョブを実行する。"""
     config: PipelineConfig = load_config(arguments.config)
-    mysql_options = MysqlConnectionOptions(
-        host=arguments.mysql_host,
-        port=arguments.mysql_port,
-        user=arguments.mysql_user,
-        password=arguments.mysql_password,
-        database=arguments.mysql_database,
-        backend=arguments.mysql_backend,
+    return run_convert_table(
+        config,
+        lang=arguments.lang,
+        date=arguments.date,
+        table=arguments.table,
+        engine=arguments.engine,
+        tools_dir=arguments.tools_dir,
+        work_dir=arguments.work_dir,
+        artifacts_dir=arguments.artifacts_dir,
+        dry_run_release=arguments.dry_run_release,
+        mysql_options=_mysql_options_from_args(arguments),
     )
+
+
+def command_finalize_lang(arguments: argparse.Namespace) -> int:
+    """単一言語の変換済み成果物を統合し、グラフ生成と Release 公開を実行する。"""
+    config: PipelineConfig = load_config(arguments.config)
+    return run_finalize_language(
+        config,
+        lang=arguments.lang,
+        date=arguments.date,
+        tools_dir=arguments.tools_dir,
+        work_dir=arguments.work_dir,
+        artifacts_dir=arguments.artifacts_dir,
+        dry_run_release=arguments.dry_run_release,
+    )
+
+
+def command_run_lang(arguments: argparse.Namespace) -> int:
+    """指定された単一言語の全パイプラインをローカル/単一ジョブで実行する。"""
+    config: PipelineConfig = load_config(arguments.config)
     return run_language_pipeline(
         config,
         lang=arguments.lang,
@@ -95,7 +114,7 @@ def command_run_lang(arguments: argparse.Namespace) -> int:
         work_dir=arguments.work_dir,
         skip_mysql=arguments.skip_mysql,
         dry_run_release=arguments.dry_run_release,
-        mysql_options=mysql_options,
+        mysql_options=_mysql_options_from_args(arguments),
     )
 
 
@@ -111,14 +130,9 @@ def build_parser() -> argparse.ArgumentParser:
     plan_parser.add_argument("--config", type=Path, default=Path("languages.toml"))
     plan_parser.add_argument("--langs", default="all")
     plan_parser.add_argument("--date", default=None)
-    plan_parser.add_argument(
-        "--force",
-        nargs="?",
-        const=True,
-        default=False,
-        type=_parse_bool_flag,
-    )
+    plan_parser.add_argument("--force", nargs="?", const=True, default=False, type=_parse_bool_flag)
     plan_parser.add_argument("--github-output", type=Path, default=None)
+    plan_parser.add_argument("--dry-run-release", action="store_true")
     plan_parser.set_defaults(func=command_plan)
 
     tools_parser = subparsers.add_parser(
@@ -130,6 +144,33 @@ def build_parser() -> argparse.ArgumentParser:
     tools_parser.add_argument("--out-dir", type=Path, required=True)
     tools_parser.set_defaults(func=command_fetch_tools)
 
+    convert_parser = subparsers.add_parser(
+        "convert-table", help="Convert one table for one language using mysql or rust"
+    )
+    convert_parser.add_argument("--config", type=Path, default=Path("languages.toml"))
+    convert_parser.add_argument("--lang", required=True)
+    convert_parser.add_argument("--date", default=None)
+    convert_parser.add_argument("--table", required=True)
+    convert_parser.add_argument("--engine", choices=("mysql", "rust"), required=True)
+    convert_parser.add_argument("--tools-dir", type=Path, required=True)
+    convert_parser.add_argument("--work-dir", type=Path, required=True)
+    convert_parser.add_argument("--artifacts-dir", type=Path, default=Path("./job-artifacts"))
+    convert_parser.add_argument("--dry-run-release", action="store_true")
+    _add_mysql_arguments(convert_parser)
+    convert_parser.set_defaults(func=command_convert_table)
+
+    finalize_parser = subparsers.add_parser(
+        "finalize-lang", help="Finalize graph artifacts and publish release for one language"
+    )
+    finalize_parser.add_argument("--config", type=Path, default=Path("languages.toml"))
+    finalize_parser.add_argument("--lang", required=True)
+    finalize_parser.add_argument("--date", default=None)
+    finalize_parser.add_argument("--tools-dir", type=Path, required=True)
+    finalize_parser.add_argument("--work-dir", type=Path, required=True)
+    finalize_parser.add_argument("--artifacts-dir", type=Path, default=Path("./all-artifacts"))
+    finalize_parser.add_argument("--dry-run-release", action="store_true")
+    finalize_parser.set_defaults(func=command_finalize_lang)
+
     run_parser = subparsers.add_parser(
         "run-lang", help="Run full pipeline for a single Wikipedia language"
     )
@@ -140,16 +181,7 @@ def build_parser() -> argparse.ArgumentParser:
     run_parser.add_argument("--work-dir", type=Path, required=True)
     run_parser.add_argument("--skip-mysql", action="store_true")
     run_parser.add_argument("--dry-run-release", action="store_true")
-    run_parser.add_argument("--mysql-host", default="127.0.0.1")
-    run_parser.add_argument("--mysql-port", type=int, default=3306)
-    run_parser.add_argument("--mysql-user", default="root")
-    run_parser.add_argument("--mysql-password", default="root")
-    run_parser.add_argument("--mysql-database", default="wikidb")
-    run_parser.add_argument(
-        "--mysql-backend",
-        choices=("auto", "tsv2sqlite", "mysql-tsv"),
-        default="auto",
-    )
+    _add_mysql_arguments(run_parser)
     run_parser.set_defaults(func=command_run_lang)
 
     return parser

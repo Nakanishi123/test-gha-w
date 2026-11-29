@@ -2,13 +2,9 @@
 
 from __future__ import annotations
 
-import shutil
-import subprocess
-import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from wiki_pipeline.archive import compress_and_split_zst, compress_dir_tar_zst
 from wiki_pipeline.config import PipelineConfig
 from wiki_pipeline.github_release import (
     ensure_draft_release,
@@ -18,11 +14,16 @@ from wiki_pipeline.github_release import (
 )
 from wiki_pipeline.mysql_exporter import MysqlConversionResult, convert_sql_gz_via_mysql
 from wiki_pipeline.mysql_importer import MysqlConnectionOptions
-from wiki_pipeline.parse import finalize_parsed_db, stage_table_for_parse
+from wiki_pipeline.parse import stage_table_for_parse
 from wiki_pipeline.progress import log_progress, stage_group
 from wiki_pipeline.report import TableComparisonRow, format_release_notes
 from wiki_pipeline.rust_converter import RustConversionResult, convert_sql_gz_via_dump2sqlite
-from wiki_pipeline.wikimedia import DumpFileInfo, download_file, resolve_latest_dump
+from wiki_pipeline.stage_common import (
+    build_and_upload_graph_artifacts,
+    compress_upload_and_delete,
+    run_timed_command,
+)
+from wiki_pipeline.wikimedia import DumpFileInfo, download_with_fallback, resolve_latest_dump
 
 
 @dataclass
@@ -43,36 +44,15 @@ class _RunContext:
         log_progress(message, work_dir=self.lang_work_dir)
 
 
-def _record_upload_and_delete(context: _RunContext, files: list[Path]) -> None:
-    context.uploaded_assets.extend(
-        (file_path.name, file_path.stat().st_size) for file_path in files
-    )
-    if not context.dry_run_release:
-        upload_assets(context.config.defaults.repo, context.tag, files)
-    for file_path in files:
-        file_path.unlink(missing_ok=True)
-
-
-def _compress_upload_and_delete(
-    context: _RunContext, source_path: Path, base_name: str, *, remove_source: bool = False
-) -> None:
-    parts = compress_and_split_zst(
-        source_path,
-        context.upload_dir,
-        base_name,
-        level=context.config.defaults.zstd_level,
-        split_bytes=context.config.defaults.split_bytes,
-    )
-    _record_upload_and_delete(context, parts)
-    if remove_source:
-        source_path.unlink(missing_ok=True)
+def _run_timed_command(*command: str) -> float:
+    return run_timed_command(*command)
 
 
 def _process_table(context: _RunContext, table: str, file_info: DumpFileInfo) -> TableComparisonRow:
     lang = context.lang
     sql_gz_path = context.lang_work_dir / file_info.filename
     context.log(f"[{lang}] Downloading {file_info.filename}...")
-    download_file(file_info.url, sql_gz_path, expected_sha1=file_info.sha1)
+    download_with_fallback(file_info.candidate_urls, sql_gz_path, expected_sha1=file_info.sha1)
 
     # Rust 直接変換 (_fragile) は実験的成果物のため、失敗時も MySQL 正規公開を継続する。
     fragile_sqlite = context.lang_work_dir / f"{lang}-{table}_fragile.sqlite"
@@ -89,7 +69,19 @@ def _process_table(context: _RunContext, table: str, file_info: DumpFileInfo) ->
             )
         if context.skip_mysql:
             stage_table_for_parse(fragile_sqlite, context.staging_database, table)
-        _compress_upload_and_delete(context, fragile_sqlite, f"{lang}-{table}_fragile.sqlite")
+        context.uploaded_assets.extend(
+            compress_upload_and_delete(
+                fragile_sqlite,
+                context.upload_dir,
+                f"{lang}-{table}_fragile.sqlite",
+                repo=context.config.defaults.repo,
+                tag=context.tag,
+                zstd_level=context.config.defaults.zstd_level,
+                split_bytes=context.config.defaults.split_bytes,
+                dry_run_release=context.dry_run_release,
+                upload_function=upload_assets,
+            )
+        )
     except Exception as error:
         if context.skip_mysql:
             raise
@@ -114,8 +106,19 @@ def _process_table(context: _RunContext, table: str, file_info: DumpFileInfo) ->
                 f"Expected MySQL conversion table {table!r}, got {mysql_result.table!r}"
             )
         stage_table_for_parse(mysql_sqlite, context.staging_database, table)
-        _compress_upload_and_delete(
-            context, mysql_sqlite, f"{lang}-{table}.sqlite", remove_source=True
+        context.uploaded_assets.extend(
+            compress_upload_and_delete(
+                mysql_sqlite,
+                context.upload_dir,
+                f"{lang}-{table}.sqlite",
+                repo=context.config.defaults.repo,
+                tag=context.tag,
+                zstd_level=context.config.defaults.zstd_level,
+                split_bytes=context.config.defaults.split_bytes,
+                dry_run_release=context.dry_run_release,
+                remove_source=True,
+                upload_function=upload_assets,
+            )
         )
         if rust_result is not None and mysql_result.rows != rust_result.rows:
             context.log(
@@ -125,12 +128,6 @@ def _process_table(context: _RunContext, table: str, file_info: DumpFileInfo) ->
 
     sql_gz_path.unlink(missing_ok=True)
     return TableComparisonRow(table, file_info.sha1, rust_result, mysql_result, rust_error)
-
-
-def _run_timed_command(*command: str) -> float:
-    start_time = time.monotonic()
-    subprocess.run(list(command), check=True)
-    return time.monotonic() - start_time
 
 
 def run_language_pipeline(
@@ -151,13 +148,12 @@ def run_language_pipeline(
     tool_binaries = require_tool_binaries(tools_dir)
     resolution = resolve_latest_dump(language_config.wiki, config.defaults.tables, date=date)
     tag = f"{lang}-{resolution.date}"
-    release_title = tag
 
     if not dry_run_release:
         ensure_draft_release(
             config.defaults.repo,
             tag,
-            release_title,
+            tag,
             f"In progress: building {lang} dump {resolution.date}",
         )
 
@@ -187,62 +183,34 @@ def run_language_pipeline(
         ):
             table_rows.append(_process_table(context, table, resolution.files[table]))
 
-    parsed_sqlite = lang_work_dir / f"{lang}-parsed.sqlite"
-    with stage_group(f"[{lang}] Finalizing {parsed_sqlite.name}", work_dir=lang_work_dir):
-        parse_start_time = time.monotonic()
-        parse_counts = finalize_parsed_db(staging_database, parsed_sqlite)
-        parse_seconds = time.monotonic() - parse_start_time
-
-    graph_binary_path = lang_work_dir / f"{lang}-graph.vcs.bin"
-    graph_binary_path.unlink(missing_ok=True)
-    with stage_group(
-        f"[{lang}] Running sql2bin -> {graph_binary_path.name}", work_dir=lang_work_dir
-    ):
-        sql2bin_seconds = _run_timed_command(
-            str(tool_binaries["sql2bin"]),
-            "--db-path",
-            str(parsed_sqlite),
-            "--output",
-            str(graph_binary_path),
-        )
-        _compress_upload_and_delete(
-            context, parsed_sqlite, f"{lang}-parsed.sqlite", remove_source=True
-        )
-
-    title_dir = lang_work_dir / "title_list"
-    shutil.rmtree(title_dir, ignore_errors=True)
-    title_dir.mkdir(parents=True, exist_ok=True)
-    with stage_group(f"[{lang}] Running title_list", work_dir=lang_work_dir):
-        title_list_seconds = _run_timed_command(
-            str(tool_binaries["title_list"]),
-            "--vcs-bin",
-            str(graph_binary_path),
-            "--output-folder",
-            str(title_dir),
-            "--file-num",
-            str(config.defaults.title_list_files),
-        )
-        _compress_upload_and_delete(
-            context, graph_binary_path, f"{lang}-graph.vcs.bin", remove_source=True
-        )
-        title_tar_zst = upload_dir / f"{lang}-title_list.tar.zst"
-        compress_dir_tar_zst(title_dir, title_tar_zst, level=config.defaults.zstd_level)
-        _record_upload_and_delete(context, [title_tar_zst])
-        shutil.rmtree(title_dir, ignore_errors=True)
+    graph_result = build_and_upload_graph_artifacts(
+        config,
+        lang=lang,
+        tag=tag,
+        staging_source=staging_database,
+        lang_work_dir=lang_work_dir,
+        upload_dir=upload_dir,
+        sql2bin_binary=tool_binaries["sql2bin"],
+        title_list_binary=tool_binaries["title_list"],
+        dry_run_release=dry_run_release,
+        timed_runner=_run_timed_command,
+        upload_function=upload_assets,
+    )
+    context.uploaded_assets.extend(graph_result.uploaded_assets)
 
     notes = format_release_notes(
         lang=lang,
         resolution=resolution,
         table_rows=table_rows,
-        parse_counts=parse_counts,
-        parse_seconds=parse_seconds,
-        sql2bin_seconds=sql2bin_seconds,
-        title_list_seconds=title_list_seconds,
+        parse_counts=graph_result.parse_counts,
+        parse_seconds=graph_result.parse_seconds,
+        sql2bin_seconds=graph_result.sql2bin_seconds,
+        title_list_seconds=graph_result.title_list_seconds,
         uploaded_assets=context.uploaded_assets,
     )
     if dry_run_release:
         print(notes)
     else:
-        publish_release(config.defaults.repo, tag, release_title, notes)
+        publish_release(config.defaults.repo, tag, tag, notes)
         context.log(f"Published release {config.defaults.repo}@{tag}")
     return 0

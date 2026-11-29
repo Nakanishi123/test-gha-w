@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
+import tempfile
 import unittest
 import urllib.error
 from email.message import Message
+from pathlib import Path
 from unittest.mock import patch
 
 from wiki_pipeline.wikimedia import (
     HttpNotFoundError,
     _compute_retry_delay,
+    download_with_fallback,
     http_get_bytes,
     parse_dump_dates_from_index,
     parse_dumpstatus,
@@ -63,8 +67,19 @@ class TestWikimedia(unittest.TestCase):
         assert resolution is not None
         self.assertEqual(resolution.date, "20261120")
         self.assertEqual(
+            resolution.files["page"].mirror_url,
+            "https://dumps.wikimedia.your.org/jawiki/20261120/jawiki-20261120-page.sql.gz",
+        )
+        self.assertEqual(
             resolution.files["page"].url,
             "https://dumps.wikimedia.org/jawiki/20261120/jawiki-20261120-page.sql.gz",
+        )
+        self.assertEqual(
+            resolution.files["page"].candidate_urls,
+            (
+                "https://dumps.wikimedia.your.org/jawiki/20261120/jawiki-20261120-page.sql.gz",
+                "https://dumps.wikimedia.org/jawiki/20261120/jawiki-20261120-page.sql.gz",
+            ),
         )
         self.assertEqual(resolution.files["page"].sha1, "deadbeefpage")
 
@@ -127,6 +142,60 @@ class TestWikimedia(unittest.TestCase):
 
         self.assertEqual(recorded_sleeps, [60.0])
         self.assertIs(raised.exception.__cause__, http_error)
+
+    def test_download_with_fallback_on_mirror_error_and_sha1_mismatch(self) -> None:
+        valid_payload = b"canonical-dump-bytes"
+        expected_sha1 = hashlib.sha1(valid_payload).hexdigest()
+        mirror_url = "https://dumps.wikimedia.your.org/jawiki/20261120/jawiki-20261120-page.sql.gz"
+        official_url = "https://dumps.wikimedia.org/jawiki/20261120/jawiki-20261120-page.sql.gz"
+
+        class _FakeResponse:
+            def __init__(self, payload: bytes) -> None:
+                self._buffer = io.BytesIO(payload)
+                self.headers = {"Content-Length": str(len(payload))}
+
+            def read(self, size: int = -1) -> bytes:
+                return self._buffer.read(size)
+
+            def __enter__(self) -> _FakeResponse:
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                self._buffer.close()
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            destination = Path(temp_dir) / "jawiki-20261120-page.sql.gz"
+
+            def fake_urlopen(request: object, timeout: float = 0.0) -> _FakeResponse:
+                requested_url = getattr(request, "full_url", "")
+                if requested_url == mirror_url:
+                    return _FakeResponse(b"corrupted-mirror-bytes")
+                return _FakeResponse(valid_payload)
+
+            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+                result = download_with_fallback(
+                    (mirror_url, official_url),
+                    destination,
+                    expected_sha1=expected_sha1,
+                    retries=0,
+                    sleep_function=lambda _: None,
+                )
+            self.assertEqual(result, destination)
+            self.assertEqual(destination.read_bytes(), valid_payload)
+            self.assertFalse(destination.with_name(f"{destination.name}.part").exists())
+
+            with (
+                patch("urllib.request.urlopen", side_effect=OSError("network down")),
+                self.assertRaises(RuntimeError),
+            ):
+                download_with_fallback(
+                    (mirror_url, official_url),
+                    destination,
+                    expected_sha1=expected_sha1,
+                    retries=0,
+                    sleep_function=lambda _: None,
+                )
+            self.assertFalse(destination.exists())
 
 
 if __name__ == "__main__":

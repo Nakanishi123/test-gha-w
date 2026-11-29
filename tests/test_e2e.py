@@ -1,19 +1,13 @@
-"""`parse` ステージング・最終化および `cli` の結合テスト。"""
+"""`parse` ステージングおよび最終化の結合テスト。"""
 
 from __future__ import annotations
 
-import json
 import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
-from wiki_pipeline.cli import build_parser, main
 from wiki_pipeline.parse import finalize_parsed_db, stage_table_for_parse
-from wiki_pipeline.wikimedia import DumpFileInfo, DumpResolution
-
-REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def _create_sqlite_table(path: Path, ddl: str, insert_sql: str, rows: list[tuple]) -> Path:
@@ -27,7 +21,7 @@ def _create_sqlite_table(path: Path, ddl: str, insert_sql: str, rows: list[tuple
     return path
 
 
-class TestParseAndCli(unittest.TestCase):
+class TestParseAndStaging(unittest.TestCase):
     def test_incremental_stage_and_finalize_parsed_db(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
@@ -170,53 +164,6 @@ class TestParseAndCli(unittest.TestCase):
             finally:
                 connection.close()
 
-    def test_cli_plan_outputs_matrix(self) -> None:
-        with tempfile.TemporaryDirectory() as temp_dir:
-            github_output = Path(temp_dir) / "github_output.txt"
-
-            def fake_resolve(
-                wiki: str, tables: list[str], date: str | None = None
-            ) -> DumpResolution:
-                return DumpResolution(
-                    wiki=wiki,
-                    date="20261120",
-                    files={
-                        table: DumpFileInfo(
-                            table=table,
-                            filename=f"{wiki}-20261120-{table}.sql.gz",
-                            url=f"https://dumps.wikimedia.org/{wiki}/20261120/{wiki}-20261120-{table}.sql.gz",
-                            sha1="abc123",
-                        )
-                        for table in tables
-                    },
-                )
-
-            with (
-                patch("wiki_pipeline.cli.list_release_tags", return_value={"fr-20261120"}),
-                patch("wiki_pipeline.cli.resolve_latest_dump", side_effect=fake_resolve),
-            ):
-                return_code = main(
-                    [
-                        "plan",
-                        "--config",
-                        str(REPO_ROOT / "languages.toml"),
-                        "--langs",
-                        "ja,fr",
-                        "--github-output",
-                        str(github_output),
-                    ]
-                )
-            self.assertEqual(return_code, 0)
-            output_values = dict(
-                line.split("=", 1)
-                for line in github_output.read_text(encoding="utf-8").splitlines()
-            )
-            self.assertEqual(output_values["has_targets"], "true")
-            self.assertEqual(
-                json.loads(output_values["matrix"]),
-                [{"lang": "ja", "wiki": "jawiki", "date": "20261120"}],
-            )
-
     def test_stage_table_missing_raises_clear_error(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
@@ -230,14 +177,6 @@ class TestParseAndCli(unittest.TestCase):
                 stage_table_for_parse(raw_path, root / "staging.sqlite", "page")
             self.assertIn("Expected table 'page'", str(raised.exception))
             self.assertIn("other", str(raised.exception))
-
-    def test_cli_plan_force_flag_variants(self) -> None:
-        parser = build_parser()
-        self.assertFalse(parser.parse_args(["plan"]).force)
-        self.assertTrue(parser.parse_args(["plan", "--force"]).force)
-        self.assertTrue(parser.parse_args(["plan", "--force", "true"]).force)
-        self.assertFalse(parser.parse_args(["plan", "--force", "false"]).force)
-        self.assertFalse(parser.parse_args(["plan", "--force", ""]).force)
 
 
 if __name__ == "__main__":

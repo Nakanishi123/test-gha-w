@@ -19,25 +19,21 @@ on:
         default: false
         type: boolean
 
-concurrency:
-  group: sync-wikimedia-dumps
-  cancel-in-progress: false
+concurrency: { group: sync-wikimedia-dumps, cancel-in-progress: false }
 
 jobs:
   plan:
     runs-on: ubuntu-latest
+    permissions: { contents: write }
     outputs:
-      matrix: ${{ steps.plan.outputs.matrix }}
       has_targets: ${{ steps.plan.outputs.has_targets }}
+      lang_matrix: ${{ steps.plan.outputs.lang_matrix }}
+      convert_matrix: ${{ steps.plan.outputs.convert_matrix }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
         with:
           python-version: "3.15"
-
       - name: Resolve dump matrix
         id: plan
         env:
@@ -46,35 +42,26 @@ jobs:
           INPUT_FORCE: ${{ inputs.force }}
         run: uv run wiki-pipeline plan --config languages.toml --langs "$INPUT_LANGS" --force "$INPUT_FORCE" --github-output "$GITHUB_OUTPUT"
 
-  sync:
+  convert:
     needs: plan
     if: needs.plan.outputs.has_targets == 'true'
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    permissions: { contents: write }
     strategy:
       fail-fast: false
-      max-parallel: 3
+      max-parallel: 10
       matrix:
-        target: ${{ fromJson(needs.plan.outputs.matrix) }}
+        task: ${{ fromJson(needs.plan.outputs.convert_matrix) }}
     steps:
       - name: Free disk space
         uses: jlumbroso/free-disk-space@v2.0.0
-        with:
-          swap-storage: false
-          android: true
-          dotnet: true
-          haskell: true
-
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with: { swap-storage: false, android: true, dotnet: true, haskell: true }
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
         with:
           python-version: "3.15"
-
       - name: Start MySQL 9.7 LTS
+        if: matrix.task.engine == 'mysql'
         uses: shogo82148/actions-setup-mysql@v1
         with:
           mysql-version: "9.7"
@@ -88,15 +75,56 @@ jobs:
             innodb_flush_log_at_trx_commit=2
             sync_binlog=0
             local_infile=1
-
       - name: Fetch prebuilt Rust tools
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: uv run wiki-pipeline fetch-tools --config languages.toml --out-dir ./tools
+      - name: Convert table
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_LANG: ${{ matrix.task.lang }}
+          TARGET_DATE: ${{ matrix.task.date }}
+          TARGET_TABLE: ${{ matrix.task.table }}
+          TARGET_ENGINE: ${{ matrix.task.engine }}
+        run: uv run wiki-pipeline convert-table --config languages.toml --lang "$TARGET_LANG" --date "$TARGET_DATE" --table "$TARGET_TABLE" --engine "$TARGET_ENGINE" --tools-dir ./tools --work-dir ./work --artifacts-dir ./job-artifacts
+      - name: Upload job artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: stage-${{ matrix.task.lang }}-${{ matrix.task.table }}-${{ matrix.task.engine }}
+          path: ./job-artifacts/*
+          retention-days: 1
 
-      - name: Process language dump and publish release
+  finalize:
+    needs: [plan, convert]
+    if: always() && needs.plan.outputs.has_targets == 'true'
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        target: ${{ fromJson(needs.plan.outputs.lang_matrix) }}
+    steps:
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@v2.0.0
+        with: { swap-storage: false, android: true, dotnet: true, haskell: true }
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          python-version: "3.15"
+      - name: Fetch prebuilt Rust tools
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: uv run wiki-pipeline fetch-tools --config languages.toml --out-dir ./tools
+      - name: Download stage artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: stage-${{ matrix.target.lang }}-*
+          path: ./all-artifacts
+          merge-multiple: true
+      - name: Finalize language release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TARGET_LANG: ${{ matrix.target.lang }}
           TARGET_DATE: ${{ matrix.target.date }}
-        run: uv run wiki-pipeline run-lang --config languages.toml --lang "$TARGET_LANG" --date "$TARGET_DATE" --tools-dir ./tools --work-dir ./work
+        run: uv run wiki-pipeline finalize-lang --config languages.toml --lang "$TARGET_LANG" --date "$TARGET_DATE" --tools-dir ./tools --work-dir ./work --artifacts-dir ./all-artifacts

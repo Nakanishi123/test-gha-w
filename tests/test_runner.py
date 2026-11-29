@@ -124,9 +124,11 @@ class TestRunnerAndReport(unittest.TestCase):
             (tools_dir / "tsv2sqlite").write_text("#!/bin/sh\n", encoding="utf-8")
             self.assertIn("tsv2sqlite", require_tool_binaries(tools_dir))
 
-            def fake_download(url: str, dest_path: Path, expected_sha1: str | None = None) -> Path:
-                dest_path.write_bytes(b"fake-gz")
-                return dest_path
+            def fake_download(
+                urls: object, destination: Path, expected_sha1: str | None = None
+            ) -> Path:
+                destination.write_bytes(b"fake-gz")
+                return destination
 
             def fake_mysql_convert(
                 sql_gz_path: Path, sqlite_path: Path, table: str, **kwargs: object
@@ -160,7 +162,7 @@ class TestRunnerAndReport(unittest.TestCase):
 
             with (
                 patch("wiki_pipeline.runner.resolve_latest_dump", return_value=resolution),
-                patch("wiki_pipeline.runner.download_file", side_effect=fake_download),
+                patch("wiki_pipeline.runner.download_with_fallback", side_effect=fake_download),
                 patch(
                     "wiki_pipeline.runner.convert_sql_gz_via_dump2sqlite",
                     side_effect=RuntimeError("syntax error"),

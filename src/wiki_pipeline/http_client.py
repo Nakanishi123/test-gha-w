@@ -6,10 +6,10 @@ import hashlib
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from wiki_pipeline.progress import log_transfer_progress
+from wiki_pipeline.progress import log_progress, log_transfer_progress
 
 DEFAULT_USER_AGENT = "test-gha-w/1.0 (https://github.com/Nakanishi123/test-gha-w)"
 RETRYABLE_HTTP_STATUS = frozenset({429, 500, 502, 503, 504})
@@ -147,3 +147,44 @@ def download_file(
             last_error = error
             sleep_for_retry(error, attempt, retries, base_delay, sleep_function)
     raise RuntimeError(f"Failed to download {url} after {retries + 1} attempts") from last_error
+
+
+def download_with_fallback(
+    urls: Sequence[str],
+    destination: Path,
+    *,
+    expected_sha1: str | None = None,
+    retries: int = 5,
+    base_delay: float = 2.0,
+    timeout: float = 120.0,
+    chunk_size: int = 4 * 1024 * 1024,
+    user_agent: str = DEFAULT_USER_AGENT,
+    sleep_function: Callable[[float], None] = time.sleep,
+) -> Path:
+    """候補 URL 群を先頭から順に試し、失敗や SHA1 不一致時は次の URL へフォールバックする。"""
+    if not urls:
+        raise ValueError("urls must not be empty")
+
+    part_path = destination.with_name(f"{destination.name}.part")
+    for index, url in enumerate(urls):
+        try:
+            return download_file(
+                url,
+                destination,
+                expected_sha1=expected_sha1,
+                retries=retries,
+                base_delay=base_delay,
+                timeout=timeout,
+                chunk_size=chunk_size,
+                user_agent=user_agent,
+                sleep_function=sleep_function,
+            )
+        except Exception as error:
+            destination.unlink(missing_ok=True)
+            part_path.unlink(missing_ok=True)
+            if index + 1 >= len(urls):
+                raise
+            log_progress(
+                f"WARNING: Download failed from {url} ({error}); falling back to next URL..."
+            )
+    raise RuntimeError("Unreachable fallback loop termination")

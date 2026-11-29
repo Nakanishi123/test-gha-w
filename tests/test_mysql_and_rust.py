@@ -4,91 +4,78 @@ from __future__ import annotations
 
 import io
 import json
-import sqlite3
 import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from wiki_pipeline.mysql_ddl import (
-    IndexDefinition,
-    create_sqlite_indexes,
-    map_mysql_type_to_sqlite,
-    rewrite_sql_dump_stream,
-)
+from wiki_pipeline.mysql_ddl import map_mysql_type_to_sqlite, rewrite_sql_dump_stream
 from wiki_pipeline.mysql_exporter import decode_utf8_or_bytes
 from wiki_pipeline.mysql_importer import ColumnSchema
 from wiki_pipeline.mysql_tsv import build_tsv_export_plan, export_via_rust_tsv2sqlite
 from wiki_pipeline.progress import log_progress, log_transfer_progress
 from wiki_pipeline.rust_converter import parse_dump2sqlite_output
 
-SAMPLE_CATEGORYLINKS_SQL = """\
-DROP TABLE IF EXISTS `categorylinks`;
-CREATE TABLE `categorylinks` (
-  `cl_from` int unsigned NOT NULL DEFAULT '0',
-  `cl_to` varbinary(255) NOT NULL DEFAULT '',
-  `cl_sortkey` varbinary(230) NOT NULL DEFAULT '',
-  `cl_timestamp` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-  PRIMARY KEY (`cl_from`,`cl_to`),
-  UNIQUE KEY `cl_unique_test` (`cl_from`,`cl_sortkey`(64)),
-  KEY `cl_sortkey` (`cl_to`,`cl_sortkey`(128)),
-  KEY `cl_timestamp` (`cl_to`,`cl_timestamp`)
-) ENGINE=InnoDB DEFAULT CHARSET=binary;
-INSERT INTO `categorylinks` VALUES (1,'KEY `fake` (`x`)','abc','2026-11-20 00:00:00');
+SAMPLE_DUMP_SQL = """\
+DROP TABLE IF EXISTS `page`;
+CREATE TABLE `page` (
+  `page_id` int unsigned NOT NULL AUTO_INCREMENT,
+  `page_namespace` int NOT NULL DEFAULT '0',
+  `page_title` varbinary(255) NOT NULL DEFAULT '',
+  `page_random` double unsigned NOT NULL,
+  `page_search` text auto_increment,
+  PRIMARY KEY (`page_id`),
+  UNIQUE KEY `page_name_title` (`page_namespace`,`page_title`),
+  KEY `page_random` (`page_random`),
+  INDEX `page_ns_idx` (`page_namespace`),
+  FULLTEXT KEY `page_ft_idx` (`page_search`),
+  SPATIAL KEY `page_sp_idx` (`page_title`)
+) ENGINE=InnoDB AUTO_INCREMENT=42 DEFAULT CHARSET=binary;
+LOCK TABLES `page` WRITE;
+/*!40000 ALTER TABLE `page` DISABLE KEYS */;
+INSERT INTO `page` VALUES (1,0,'KEY `fake` (`x`)',0.5,'hello');
+/*!40000 ALTER TABLE `page` ENABLE KEYS */;
+UNLOCK TABLES;
 """
 
 
 class TestMysqlAndRustConverters(unittest.TestCase):
-    def test_rewrite_sql_dump_stream_strips_indexes_and_trailing_comma(self) -> None:
+    def test_rewrite_sql_dump_stream_strips_keys_autoincrement_and_lock_tables(self) -> None:
         output_stream = io.StringIO()
-        table_name, indexes = rewrite_sql_dump_stream(
-            SAMPLE_CATEGORYLINKS_SQL.splitlines(keepends=True), output_stream
+        table_name = rewrite_sql_dump_stream(
+            SAMPLE_DUMP_SQL.splitlines(keepends=True), output_stream
         )
         rewritten = output_stream.getvalue()
 
-        self.assertEqual(table_name, "categorylinks")
-        self.assertTrue(
-            rewritten.startswith(
-                "SET autocommit=0; SET unique_checks=0; "
-                "SET foreign_key_checks=0; SET sql_log_bin=0;\n"
-            )
-        )
+        self.assertEqual(table_name, "page")
+        self.assertTrue(rewritten.startswith("DROP TABLE IF EXISTS `page`;\n"))
         self.assertTrue(rewritten.endswith("\nCOMMIT;\n"))
-        # KEY 行の除去に伴い直前の PRIMARY KEY 行の末尾カンマが除去されていることを検証する。
-        self.assertIn("  PRIMARY KEY (`cl_from`,`cl_to`)\n) ENGINE=InnoDB", rewritten)
-        self.assertNotIn("UNIQUE KEY `cl_unique_test`", rewritten)
-        self.assertNotIn("KEY `cl_sortkey`", rewritten)
-        # INSERT ペイロード内の 'KEY' 文字列は書き換えられないことを検証する。
-        self.assertIn("INSERT INTO `categorylinks` VALUES (1,'KEY `fake` (`x`)'", rewritten)
 
-        self.assertEqual(len(indexes), 3)
-        self.assertEqual(
-            indexes[0].to_sqlite_sql(),
-            'CREATE UNIQUE INDEX IF NOT EXISTS "cl_unique_test" '
-            'ON "categorylinks" ("cl_from", "cl_sortkey")',
-        )
-        self.assertEqual(
-            indexes[1].to_sqlite_sql(),
-            'CREATE INDEX IF NOT EXISTS "cl_sortkey" ON "categorylinks" ("cl_to", "cl_sortkey")',
-        )
-        self.assertEqual(
-            indexes[2].to_sqlite_sql(),
-            'CREATE INDEX IF NOT EXISTS "cl_timestamp" '
-            'ON "categorylinks" ("cl_to", "cl_timestamp")',
-        )
+        # CREATE TABLE 内の全キー行・列定義の AUTO_INCREMENT・末尾カンマが除去されることを検証する。
+        self.assertIn("  `page_id` int unsigned NOT NULL,\n", rewritten)
+        self.assertIn("  `page_search` text\n) ENGINE=InnoDB", rewritten)
+        self.assertNotIn("PRIMARY KEY", rewritten)
+        self.assertNotIn("UNIQUE KEY", rewritten)
+        self.assertNotIn("KEY `page_random`", rewritten)
+        self.assertNotIn("INDEX `page_ns_idx`", rewritten)
+        self.assertNotIn("FULLTEXT KEY", rewritten)
+        self.assertNotIn("SPATIAL KEY", rewritten)
+        self.assertNotIn("NOT NULL AUTO_INCREMENT", rewritten)
+        self.assertNotIn("text auto_increment", rewritten)
 
-        # 生成した CREATE INDEX 文が SQLite 上でそのまま実行可能であることを検証する。
-        connection = sqlite3.connect(":memory:")
-        try:
-            connection.execute(
-                'CREATE TABLE "categorylinks" '
-                '("cl_from" INTEGER, "cl_to" TEXT, "cl_sortkey" BLOB, "cl_timestamp" TEXT)'
-            )
-            for index_definition in indexes:
-                connection.execute(index_definition.to_sqlite_sql())
-        finally:
-            connection.close()
+        # LOCK TABLES / DISABLE KEYS が除去され、最初の INSERT 直前にセッション設定が出力される。
+        self.assertNotIn("LOCK TABLES `page`", rewritten)
+        self.assertNotIn("DISABLE KEYS", rewritten)
+        session_header = (
+            "SET autocommit=0; SET unique_checks=0; SET foreign_key_checks=0; SET sql_log_bin=0;\n"
+        )
+        expected_insert_block = (
+            ") ENGINE=InnoDB AUTO_INCREMENT=42 DEFAULT CHARSET=binary;\n"
+            + session_header
+            + "INSERT INTO `page` VALUES (1,0,'KEY `fake` (`x`)',0.5,'hello');\n"
+        )
+        self.assertIn(expected_insert_block, rewritten)
 
     def test_decode_utf8_or_bytes_and_type_mapping(self) -> None:
         self.assertEqual(decode_utf8_or_bytes(b"Main_Page"), "Main_Page")
@@ -167,28 +154,17 @@ class TestMysqlAndRustConverters(unittest.TestCase):
         schema_arg_index = tsv_call.args[0].index("--schema-json") + 1
         self.assertEqual(json.loads(tsv_call.args[0][schema_arg_index]), schema_entries)
 
-    def test_progress_and_sqlite_index_logging(self) -> None:
+    def test_progress_logging(self) -> None:
         buffer = io.StringIO()
         with tempfile.TemporaryDirectory() as temp_dir, redirect_stdout(buffer):
             work_dir = Path(temp_dir) / "nested" / "ja"
             log_progress("Step started", work_dir=work_dir)
             log_transfer_progress("Downloading page.sql.gz", 5 * 1024 * 1024, 10 * 1024 * 1024, 2.0)
 
-            sqlite_path = Path(temp_dir) / "page.sqlite"
-            connection = sqlite3.connect(sqlite_path)
-            connection.execute('CREATE TABLE "page" ("page_id" INTEGER, "page_title" TEXT)')
-            connection.commit()
-            connection.close()
-            create_sqlite_indexes(
-                sqlite_path,
-                [IndexDefinition(table="page", name="idx_page_title", columns=["page_title"])],
-            )
-
         output = buffer.getvalue()
         self.assertIn("UTC] Step started [disk_free:", output)
         self.assertIn("GiB]", output)
         self.assertIn("Downloading page.sql.gz: 5.0 MiB / 10.0 MiB (50.0%) (2.5 MiB/s)", output)
-        self.assertIn("[page] Creating SQLite index 1/1: idx_page_title...", output)
 
 
 if __name__ == "__main__":

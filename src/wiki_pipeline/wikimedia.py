@@ -13,6 +13,7 @@ from wiki_pipeline.http_client import (
     RETRYABLE_HTTP_STATUS,
     HttpNotFoundError,
     download_file,
+    download_with_fallback,
     http_get_bytes,
 )
 from wiki_pipeline.http_client import (
@@ -21,6 +22,7 @@ from wiki_pipeline.http_client import (
 
 __all__ = [
     "DUMPS_BASE_URL",
+    "DUMPS_MIRROR_BASE_URL",
     "DEFAULT_USER_AGENT",
     "MAX_RETRY_AFTER_SECONDS",
     "RETRYABLE_HTTP_STATUS",
@@ -29,6 +31,7 @@ __all__ = [
     "HttpNotFoundError",
     "_compute_retry_delay",
     "download_file",
+    "download_with_fallback",
     "http_get_bytes",
     "parse_dump_dates_from_index",
     "parse_dumpstatus",
@@ -36,6 +39,7 @@ __all__ = [
 ]
 
 DUMPS_BASE_URL = "https://dumps.wikimedia.org"
+DUMPS_MIRROR_BASE_URL = "https://dumps.wikimedia.your.org"
 _DATE_LINK_PATTERN = re.compile(r'href=["\']?(\d{8})/?["\']?')
 
 
@@ -48,6 +52,14 @@ class DumpFileInfo:
     url: str
     sha1: str | None = None
     size: int | None = None
+    mirror_url: str | None = None
+
+    @property
+    def candidate_urls(self) -> tuple[str, ...]:
+        """高速ミラー URL を優先し、次に公式 URL を並べたダウンロード候補タプルを返す。"""
+        if self.mirror_url and self.mirror_url != self.url:
+            return (self.mirror_url, self.url)
+        return (self.url,)
 
 
 @dataclass(frozen=True)
@@ -83,6 +95,7 @@ def parse_dumpstatus(
     required_tables: list[str],
     *,
     base_url: str = DUMPS_BASE_URL,
+    mirror_base_url: str | None = DUMPS_MIRROR_BASE_URL,
 ) -> DumpResolution | None:
     """`dumpstatus.json` 内で `required_tables` がすべて `done` なら `DumpResolution` を返す。"""
     jobs = status_json.get("jobs")
@@ -112,12 +125,18 @@ def parse_dumpstatus(
         sha1_raw = file_metadata.get("sha1")
         sha1 = str(sha1_raw).lower() if isinstance(sha1_raw, str) and sha1_raw else None
         size_raw = file_metadata.get("size")
+        mirror_url = (
+            f"{mirror_base_url.rstrip('/')}/{wiki}/{date}/{expected_name}"
+            if mirror_base_url
+            else None
+        )
         resolved[table] = DumpFileInfo(
             table=table,
             filename=expected_name,
             url=_join_dump_url(base_url, file_metadata.get("url"), wiki, date, expected_name),
             sha1=sha1,
             size=int(size_raw) if isinstance(size_raw, int) else None,
+            mirror_url=mirror_url,
         )
     return DumpResolution(wiki=wiki, date=date, files=resolved)
 
@@ -129,6 +148,7 @@ def resolve_latest_dump(
     date: str | None = None,
     max_candidates: int = 10,
     base_url: str = DUMPS_BASE_URL,
+    mirror_base_url: str | None = DUMPS_MIRROR_BASE_URL,
     fetcher: Callable[[str], bytes] | None = None,
 ) -> DumpResolution:
     """`required_tables` がすべて完了している最新の Wikimedia ダンプ日付を特定する。"""
@@ -137,7 +157,14 @@ def resolve_latest_dump(
 
     if date is not None:
         status_data = json.loads(fetch(f"{base}/{wiki}/{date}/dumpstatus.json").decode("utf-8"))
-        resolution = parse_dumpstatus(status_data, wiki, date, required_tables, base_url=base_url)
+        resolution = parse_dumpstatus(
+            status_data,
+            wiki,
+            date,
+            required_tables,
+            base_url=base_url,
+            mirror_base_url=mirror_base_url,
+        )
         if resolution is None:
             raise RuntimeError(
                 f"Dump {wiki}/{date} is incomplete for tables: {', '.join(required_tables)}"
@@ -156,7 +183,12 @@ def resolve_latest_dump(
             continue
         status_data = json.loads(raw_status_bytes.decode("utf-8"))
         resolution = parse_dumpstatus(
-            status_data, wiki, candidate, required_tables, base_url=base_url
+            status_data,
+            wiki,
+            candidate,
+            required_tables,
+            base_url=base_url,
+            mirror_base_url=mirror_base_url,
         )
         if resolution is not None:
             return resolution
