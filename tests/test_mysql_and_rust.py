@@ -123,7 +123,10 @@ class TestMysqlAndRustConverters(unittest.TestCase):
             ],
         )
         self.assertEqual(parsers, ["int", "float", "hex", "hex"])
-        self.assertIn("IF(`page_title` IS NULL, '\\\\N', HEX(`page_title`))", select_sql)
+        self.assertEqual(
+            select_sql,
+            "SELECT `page_id`, `page_random`, HEX(`page_title`), HEX(`cl_sortkey`) FROM `sample`;",
+        )
 
         mysql_process = MagicMock()
         mysql_process.stdout = MagicMock()

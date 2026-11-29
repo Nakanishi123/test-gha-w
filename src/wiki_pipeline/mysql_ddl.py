@@ -222,7 +222,7 @@ def parse_mysql_tsv_row(fields: list[str], parsers: list[str]) -> tuple[object, 
             parsed_row.append(None if value == "NULL" else int(value))
         elif parser_kind == "float":
             parsed_row.append(None if value == "NULL" else float(value))
-        elif value == "\\N":
+        elif value in {"NULL", "\\N"}:
             parsed_row.append(None)
         else:
             parsed_row.append(decode_utf8_or_bytes(bytes.fromhex(value)))

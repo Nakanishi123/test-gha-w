@@ -27,7 +27,8 @@ def build_tsv_export_plan(
             parsers.append("int" if sqlite_type == "INTEGER" else "float")
         else:
             encoding = "hex"
-            select_expressions.append(f"IF(`{column.name}` IS NULL, '\\\\N', HEX(`{column.name}`))")
+            # HEX(NULL) は SQL NULL となり `mysql --batch` が "NULL" として出力する。
+            select_expressions.append(f"HEX(`{column.name}`)")
             parsers.append("hex")
         schema_entries.append(
             {"name": column.name, "sqlite_type": sqlite_type, "encoding": encoding}
