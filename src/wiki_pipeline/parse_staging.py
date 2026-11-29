@@ -14,14 +14,16 @@ def table_columns(connection: sqlite3.Connection, schema: str, table: str) -> se
     return {str(row[1]) for row in rows}
 
 
-def configure_bulk_sqlite(connection: sqlite3.Connection) -> None:
+def configure_bulk_sqlite(connection: sqlite3.Connection, *, schema: str = "main") -> None:
     """構築専用の一時 SQLite データベース向けに省メモリ・高速書き込み用 PRAGMA を設定する。"""
-    connection.execute("PRAGMA journal_mode = OFF")
-    connection.execute("PRAGMA synchronous = OFF")
-    # 巨大テーブルの外部ソートで OOM を防ぐため一時領域はディスクへ逃がす。
-    connection.execute("PRAGMA temp_store = FILE")
-    connection.execute("PRAGMA cache_size = -3000000")
-    connection.execute("PRAGMA threads = 4")
+    connection.execute(f"PRAGMA {schema}.journal_mode = OFF")
+    connection.execute(f"PRAGMA {schema}.synchronous = OFF")
+    connection.execute(f"PRAGMA {schema}.cache_size = -1000000")
+    connection.execute(f"PRAGMA {schema}.mmap_size = 0")
+    if schema == "main":
+        # 巨大テーブルの外部ソートで OOM を防ぐため一時領域はディスクへ逃がし並列度を抑える。
+        connection.execute("PRAGMA temp_store = FILE")
+        connection.execute("PRAGMA threads = 2")
 
 
 def _build_redirect_select_sql(columns: set[str]) -> str:

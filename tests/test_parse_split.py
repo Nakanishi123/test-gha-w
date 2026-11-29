@@ -65,6 +65,14 @@ class TestSplitNs0Finalize(unittest.TestCase):
                 }
                 self.assertEqual(tables, {"page_redirect", "pagelinks_id"})
                 self.assertEqual(
+                    connection.execute("PRAGMA page_size").fetchone(),
+                    (32768,),
+                )
+                self.assertEqual(
+                    connection.execute("PRAGMA freelist_count").fetchone(),
+                    (0,),
+                )
+                self.assertEqual(
                     connection.execute("SELECT pl_from_id, pl_to_id FROM pagelinks_id").fetchall(),
                     [(1, 2)],
                 )
