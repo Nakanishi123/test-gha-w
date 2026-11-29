@@ -10,6 +10,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, TextIO
 
+from wiki_pipeline.progress import log_progress
+
+SQL_PIPE_PROGRESS_STEP_BYTES = 512 * 1024 * 1024
+
 # MediaWiki のバイナリソートキー等は UTF-8 文字列ではなく BLOB として保持する。
 BINARY_BLOB_COLUMNS = frozenset({"cl_sortkey", "pp_value"})
 INTEGER_TYPES = frozenset({"int", "integer", "bigint", "tinyint", "smallint", "mediumint"})
@@ -152,11 +156,19 @@ def rewrite_sql_dump_binary_stream(
     if in_create_table:
         raise ValueError("Unterminated CREATE TABLE block in SQL dump")
 
+    piped_bytes = 0
+    next_log_bytes = SQL_PIPE_PROGRESS_STEP_BYTES
+    table_label = f"[{table_name}] " if table_name else ""
     while True:
         chunk = in_stream.read(chunk_size)
         if not chunk:
             break
         out_stream.write(chunk)
+        piped_bytes += len(chunk)
+        while piped_bytes >= next_log_bytes:
+            piped_mib = next_log_bytes // (1024 * 1024)
+            log_progress(f"{table_label}Piped {piped_mib} MiB of uncompressed SQL into MySQL...")
+            next_log_bytes += SQL_PIPE_PROGRESS_STEP_BYTES
 
     out_stream.write(b"\nCOMMIT;\n")
     return table_name, extracted_indexes
@@ -183,7 +195,11 @@ def create_sqlite_indexes(sqlite_path: Path, indexes: list[IndexDefinition]) -> 
         connection.execute("PRAGMA journal_mode = OFF")
         connection.execute("PRAGMA synchronous = OFF")
         connection.execute("PRAGMA temp_store = MEMORY")
-        for index_definition in indexes:
+        for index_number, index_definition in enumerate(indexes, start=1):
+            log_progress(
+                f"[{index_definition.table}] Creating SQLite index "
+                f"{index_number}/{len(indexes)}: {index_definition.name}..."
+            )
             connection.execute(index_definition.to_sqlite_sql())
         connection.commit()
     finally:

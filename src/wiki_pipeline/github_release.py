@@ -7,7 +7,8 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-DEFAULT_TOOL_BINARIES = ("dump2sqlite", "sql2bin", "title_list")
+DEFAULT_TOOL_BINARIES = ("dump2sqlite", "tsv2sqlite", "sql2bin", "title_list")
+REQUIRED_TOOL_BINARIES = ("dump2sqlite", "sql2bin", "title_list")
 
 
 def _run_gh(
@@ -152,9 +153,14 @@ def download_tools(
 
 
 def require_tool_binaries(tools_dir: Path) -> dict[str, Path]:
-    """`tools_dir` 配下に必須 Rust ツールバイナリがすべて存在することを検証してパス辞書を返す。"""
-    paths = {name: tools_dir / name for name in DEFAULT_TOOL_BINARIES}
-    for name, tool_path in paths.items():
+    """`tools_dir` 配下の必須 Rust ツールバイナリを検証し、存在するツールパス辞書を返す。"""
+    paths: dict[str, Path] = {}
+    for name in REQUIRED_TOOL_BINARIES:
+        tool_path = tools_dir / name
         if not tool_path.is_file():
             raise FileNotFoundError(f"Required tool binary {name!r} not found at {tool_path}")
+        paths[name] = tool_path
+    tsv2sqlite_path = tools_dir / "tsv2sqlite"
+    if tsv2sqlite_path.is_file():
+        paths["tsv2sqlite"] = tsv2sqlite_path
     return paths

@@ -22,8 +22,8 @@ plan langs="all" *extra_args:
 
 # 事前ビルド済み Rust ツール群をダウンロードする
 fetch-tools out_dir="./tools":
-    uv run --with duckdb wiki-pipeline fetch-tools --config languages.toml --out-dir {{out_dir}}
+    uv run wiki-pipeline fetch-tools --config languages.toml --out-dir {{out_dir}}
 
 # 指定した言語のダンプ処理パイプラインを実行する
 run-lang lang date="" tools_dir="./tools" work_dir="./work" *extra_args:
-    uv run --with duckdb wiki-pipeline run-lang --config languages.toml --lang {{lang}} {{ if date != "" { "--date " + date } else { "" } }} --tools-dir {{tools_dir}} --work-dir {{work_dir}} {{extra_args}}
+    uv run wiki-pipeline run-lang --config languages.toml --lang {{lang}} {{ if date != "" { "--date " + date } else { "" } }} --tools-dir {{tools_dir}} --work-dir {{work_dir}} {{extra_args}}

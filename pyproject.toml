@@ -15,7 +15,6 @@ wiki-pipeline = "wiki_pipeline.cli:main"
 
 [dependency-groups]
 ci = [
-    "duckdb>=1.1.0",
     "pytest>=8.0",
     "ruff>=0.15.0",
 ]

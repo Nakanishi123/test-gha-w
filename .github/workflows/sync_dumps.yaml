@@ -1,5 +1,8 @@
 name: Sync Wikimedia Dumps
 
+env:
+  PYTHONUNBUFFERED: "1"
+
 on:
   schedule:
     - cron: "17 17 * * 2,6"
@@ -58,7 +61,7 @@ jobs:
       - name: Free disk space
         uses: jlumbroso/free-disk-space@v2.0.0
         with:
-          swap-storage: true
+          swap-storage: false
           android: true
           dotnet: true
           haskell: true
@@ -77,10 +80,11 @@ jobs:
           mysql-version: "9.7"
           root-password: root
           my-cnf: |
+            innodb_buffer_pool_size=4G
+            innodb_log_buffer_size=256M
             innodb_doublewrite=0
             disable_log_bin
             innodb_log_writer_threads=OFF
-            innodb_dedicated_server=ON
             innodb_flush_log_at_trx_commit=2
             sync_binlog=0
             local_infile=1
@@ -88,11 +92,11 @@ jobs:
       - name: Fetch prebuilt Rust tools
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: uv run --with duckdb wiki-pipeline fetch-tools --config languages.toml --out-dir ./tools
+        run: uv run wiki-pipeline fetch-tools --config languages.toml --out-dir ./tools
 
       - name: Process language dump and publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TARGET_LANG: ${{ matrix.target.lang }}
           TARGET_DATE: ${{ matrix.target.date }}
-        run: uv run --with duckdb wiki-pipeline run-lang --config languages.toml --lang "$TARGET_LANG" --date "$TARGET_DATE" --tools-dir ./tools --work-dir ./work
+        run: uv run wiki-pipeline run-lang --config languages.toml --lang "$TARGET_LANG" --date "$TARGET_DATE" --tools-dir ./tools --work-dir ./work

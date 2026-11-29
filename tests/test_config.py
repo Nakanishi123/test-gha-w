@@ -41,7 +41,7 @@ class TestConfig(unittest.TestCase):
             ["page", "redirect", "pagelinks", "linktarget", "categorylinks"],
         )
         self.assertEqual(config.defaults.zstd_level, 3)
-        self.assertEqual(config.defaults.split_bytes, 1_500_000_000)
+        self.assertEqual(config.defaults.split_bytes, 1_900_000_000)
         self.assertEqual(config.defaults.title_list_files, 2999)
 
         self.assertEqual(list(config.languages.keys()), EXPECTED_LANGUAGES)

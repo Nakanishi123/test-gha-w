@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 import time
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -45,7 +47,7 @@ def convert_sql_gz_via_dump2sqlite(
     sqlite_path.unlink(missing_ok=True)
 
     start_time = time.monotonic()
-    result = subprocess.run(
+    process = subprocess.Popen(
         [
             str(dump2sqlite_binary),
             "--input",
@@ -55,15 +57,30 @@ def convert_sql_gz_via_dump2sqlite(
             "--table",
             table,
         ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
-        capture_output=True,
-        check=False,
     )
-    elapsed_seconds = time.monotonic() - start_time
-    if result.returncode != 0:
-        raise RuntimeError(
-            f"dump2sqlite failed for {table} (exit {result.returncode}): {result.stderr.strip()}"
-        )
+    if process.stdout is None or process.stderr is None:
+        raise RuntimeError("dump2sqlite subprocess pipes were not opened")
 
-    parsed_table, rows = parse_dump2sqlite_output(result.stdout, table)
+    recent_stderr: deque[str] = deque(maxlen=20)
+    try:
+        for stderr_line in process.stderr:
+            sys.stderr.write(stderr_line)
+            sys.stderr.flush()
+            recent_stderr.append(stderr_line.rstrip())
+        stdout_text = process.stdout.read()
+        return_code = process.wait()
+    except BaseException:
+        process.kill()
+        process.wait()
+        raise
+
+    elapsed_seconds = time.monotonic() - start_time
+    if return_code != 0:
+        tail = "\n".join(recent_stderr).strip()
+        raise RuntimeError(f"dump2sqlite failed for {table} (exit {return_code}): {tail}")
+
+    parsed_table, rows = parse_dump2sqlite_output(stdout_text, table)
     return RustConversionResult(table=parsed_table, rows=rows, total_seconds=elapsed_seconds)

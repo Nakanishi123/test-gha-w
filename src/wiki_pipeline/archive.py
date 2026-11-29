@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import subprocess
+import time
 from pathlib import Path
+
+from wiki_pipeline.progress import log_progress
 
 DEFAULT_CHUNK_READ_SIZE = 4 * 1024 * 1024
 
@@ -14,7 +17,7 @@ def compress_and_split_zst(
     base_name: str,
     *,
     level: int = 3,
-    split_bytes: int = 1_500_000_000,
+    split_bytes: int = 1_900_000_000,
     chunk_read_size: int = DEFAULT_CHUNK_READ_SIZE,
 ) -> list[Path]:
     """`input_path` を `zstd` で圧縮し、`split_bytes` 以下のパート群へストリーミング分割する。"""
@@ -28,6 +31,9 @@ def compress_and_split_zst(
     single_path.unlink(missing_ok=True)
     for stale_part in output_dir.glob(f"{base_name}.zst.[0-9][0-9][0-9]"):
         stale_part.unlink(missing_ok=True)
+
+    start_time = time.monotonic()
+    log_progress(f"Compressing {input_path.name} with zstd (level {level})...")
 
     process = subprocess.Popen(
         ["zstd", "-T0", f"-{level}", "-c", str(input_path)],
@@ -55,6 +61,10 @@ def compress_and_split_zst(
                 remaining = split_bytes - written_in_part
                 if remaining == 0:
                     current_file.close()
+                    log_progress(
+                        f"Completed split chunk {current_path.name} "
+                        f"({written_in_part / (1024 * 1024):.1f} MiB)"
+                    )
                     part_index += 1
                     current_path = output_dir / f"{base_name}.zst.{part_index:03d}"
                     current_file = current_path.open("wb")
@@ -87,12 +97,23 @@ def compress_and_split_zst(
         stderr_text = stderr_bytes.decode("utf-8", errors="replace").strip()
         raise RuntimeError(f"zstd compression failed (exit {return_code}): {stderr_text}")
 
+    elapsed_seconds = time.monotonic() - start_time
     # 1 パートに収まった場合は連番サフィックスを外して単一ファイルにする。
     if len(parts) == 1:
         parts[0].replace(single_path)
-        return [single_path]
+        final_parts = [single_path]
+    else:
+        log_progress(
+            f"Completed split chunk {current_path.name} ({written_in_part / (1024 * 1024):.1f} MiB)"
+        )
+        final_parts = parts
 
-    return parts
+    total_compressed_mib = sum(part.stat().st_size for part in final_parts) / (1024 * 1024)
+    log_progress(
+        f"Compressed {base_name} into {len(final_parts)} file(s) "
+        f"({total_compressed_mib:.1f} MiB total) in {elapsed_seconds:.1f}s"
+    )
+    return final_parts
 
 
 def decompress_zst_parts(

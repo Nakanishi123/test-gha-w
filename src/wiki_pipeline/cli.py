@@ -9,6 +9,7 @@ from pathlib import Path
 
 from wiki_pipeline.config import PipelineConfig, load_config
 from wiki_pipeline.github_release import download_tools, list_release_tags
+from wiki_pipeline.progress import configure_unbuffered_output
 from wiki_pipeline.runner import MysqlConnectionOptions, run_language_pipeline
 from wiki_pipeline.wikimedia import resolve_latest_dump
 
@@ -146,7 +147,7 @@ def build_parser() -> argparse.ArgumentParser:
     run_parser.add_argument("--mysql-database", default="wikidb")
     run_parser.add_argument(
         "--mysql-backend",
-        choices=("auto", "duckdb", "mysql-tsv"),
+        choices=("auto", "tsv2sqlite", "mysql-tsv"),
         default="auto",
     )
     run_parser.set_defaults(func=command_run_lang)
@@ -156,6 +157,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """`wiki-pipeline` コマンドのメインエントリポイント。"""
+    configure_unbuffered_output()
     parser = build_parser()
     arguments = parser.parse_args(argv)
     return int(arguments.func(arguments))

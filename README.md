@@ -10,7 +10,7 @@ Wikimedia SQL ダンプ（Wikipedia 16 言語版）を自動取得し、MySQL 9.
 - `tools_tag = "tools-latest"`
 - `tables = ["page", "redirect", "pagelinks", "linktarget", "categorylinks"]`
 - `zstd_level = 3`
-- `split_bytes = 1500000000`（GitHub Releases の 2 GiB 上限に対して約 647 MB の余裕を持たせた 1.5 GB 分割上限）
+- `split_bytes = 1900000000`（GitHub Releases の 2 GiB 上限に対して約 247 MB の余裕を持たせた 1.9 GB 分割上限）
 - `title_list_files = 2999`
 
 対象言語（16 言語）:
@@ -23,6 +23,7 @@ Wikimedia SQL ダンプ（Wikipedia 16 言語版）を自動取得し、MySQL 9.
 
 - **ツールリリース**: `tools-latest`
   - `dump2sqlite`
+  - `tsv2sqlite`
   - `sql2bin`
   - `title_list`
 - **言語別データリリース**: `{lang}-{YYYYMMDD}`（例: `ja-20261120`, `en-20261120`）
@@ -57,10 +58,10 @@ tar -I zstd -xf ja-title_list.tar.zst -C public/autocomplete
 
 ## `tools-latest` バイナリの更新
 
-`wikipedia-golf` から Linux `x86_64` リリースビルドのバイナリ（`dump2sqlite`, `sql2bin`, `title_list`）を作成し、`tools-latest` リリースタグへアップロードします。
+`wikipedia-golf` から Linux `x86_64` リリースビルドのバイナリ（`dump2sqlite`, `tsv2sqlite`, `sql2bin`, `title_list`）を作成し、`tools-latest` リリースタグへアップロードします。
 
 ```bash
-gh release upload tools-latest dump2sqlite sql2bin title_list --repo Nakanishi123/test-gha-w --clobber
+gh release upload tools-latest dump2sqlite tsv2sqlite sql2bin title_list --repo Nakanishi123/test-gha-w --clobber
 ```
 
 ## ローカル開発とテスト

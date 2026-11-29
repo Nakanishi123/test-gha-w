@@ -3,11 +3,24 @@
 from __future__ import annotations
 
 import io
+import json
 import sqlite3
+import tempfile
 import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest.mock import MagicMock, patch
 
-from wiki_pipeline.mysql_ddl import map_mysql_type_to_sqlite, rewrite_sql_dump_stream
+from wiki_pipeline.mysql_ddl import (
+    IndexDefinition,
+    create_sqlite_indexes,
+    map_mysql_type_to_sqlite,
+    rewrite_sql_dump_stream,
+)
 from wiki_pipeline.mysql_exporter import decode_utf8_or_bytes
+from wiki_pipeline.mysql_importer import ColumnSchema
+from wiki_pipeline.mysql_tsv import build_tsv_export_plan, export_via_rust_tsv2sqlite
+from wiki_pipeline.progress import log_progress, log_transfer_progress
 from wiki_pipeline.rust_converter import parse_dump2sqlite_output
 
 SAMPLE_CATEGORYLINKS_SQL = """\
@@ -91,6 +104,88 @@ class TestMysqlAndRustConverters(unittest.TestCase):
     def test_parse_dump2sqlite_output(self) -> None:
         stdout = 'some debug info\n{"table": "page", "rows": 42123}\n'
         self.assertEqual(parse_dump2sqlite_output(stdout, "fallback"), ("page", 42123))
+
+    def test_build_tsv_export_plan_and_rust_tsv2sqlite_pipe(self) -> None:
+        columns = [
+            ColumnSchema("page_id", "int", "int unsigned"),
+            ColumnSchema("page_random", "double", "double"),
+            ColumnSchema("page_title", "varbinary", "varbinary(255)"),
+            ColumnSchema("cl_sortkey", "varbinary", "varbinary(230)"),
+        ]
+        schema_entries, parsers, select_sql = build_tsv_export_plan("sample", columns)
+        self.assertEqual(
+            schema_entries,
+            [
+                {"name": "page_id", "sqlite_type": "INTEGER", "encoding": "raw"},
+                {"name": "page_random", "sqlite_type": "REAL", "encoding": "raw"},
+                {"name": "page_title", "sqlite_type": "TEXT", "encoding": "hex"},
+                {"name": "cl_sortkey", "sqlite_type": "BLOB", "encoding": "hex"},
+            ],
+        )
+        self.assertEqual(parsers, ["int", "float", "hex", "hex"])
+        self.assertIn("IF(`page_title` IS NULL, '\\\\N', HEX(`page_title`))", select_sql)
+
+        mysql_process = MagicMock()
+        mysql_process.stdout = MagicMock()
+        mysql_process.stderr = io.BytesIO(b"")
+        mysql_process.wait.return_value = 0
+
+        tsv_process = MagicMock()
+        tsv_process.communicate.return_value = ('{"table": "sample", "rows": 321}\n', None)
+        tsv_process.returncode = 0
+
+        with (
+            tempfile.TemporaryDirectory() as temp_dir,
+            patch(
+                "wiki_pipeline.mysql_tsv.subprocess.Popen",
+                side_effect=[mysql_process, tsv_process],
+            ) as mocked_popen,
+        ):
+            sqlite_path = Path(temp_dir) / "sample.sqlite"
+            rows = export_via_rust_tsv2sqlite(
+                Path("/tools/tsv2sqlite"),
+                "sample",
+                columns,
+                sqlite_path,
+                host="127.0.0.1",
+                port=3306,
+                user="root",
+                password="secret",
+                database="wikidb",
+            )
+
+        self.assertEqual(rows, 321)
+        mysql_call = mocked_popen.call_args_list[0]
+        tsv_call = mocked_popen.call_args_list[1]
+        self.assertIn("--quick", mysql_call.args[0])
+        self.assertIs(tsv_call.kwargs["stdin"], mysql_process.stdout)
+        self.assertIsNone(tsv_call.kwargs["stderr"])
+        mysql_process.stdout.close.assert_called_once()
+        schema_arg_index = tsv_call.args[0].index("--schema-json") + 1
+        self.assertEqual(json.loads(tsv_call.args[0][schema_arg_index]), schema_entries)
+
+    def test_progress_and_sqlite_index_logging(self) -> None:
+        buffer = io.StringIO()
+        with tempfile.TemporaryDirectory() as temp_dir, redirect_stdout(buffer):
+            work_dir = Path(temp_dir) / "nested" / "ja"
+            log_progress("Step started", work_dir=work_dir)
+            log_transfer_progress("Downloading page.sql.gz", 5 * 1024 * 1024, 10 * 1024 * 1024, 2.0)
+
+            sqlite_path = Path(temp_dir) / "page.sqlite"
+            connection = sqlite3.connect(sqlite_path)
+            connection.execute('CREATE TABLE "page" ("page_id" INTEGER, "page_title" TEXT)')
+            connection.commit()
+            connection.close()
+            create_sqlite_indexes(
+                sqlite_path,
+                [IndexDefinition(table="page", name="idx_page_title", columns=["page_title"])],
+            )
+
+        output = buffer.getvalue()
+        self.assertIn("UTC] Step started [disk_free:", output)
+        self.assertIn("GiB]", output)
+        self.assertIn("Downloading page.sql.gz: 5.0 MiB / 10.0 MiB (50.0%) (2.5 MiB/s)", output)
+        self.assertIn("[page] Creating SQLite index 1/1: idx_page_title...", output)
 
 
 if __name__ == "__main__":

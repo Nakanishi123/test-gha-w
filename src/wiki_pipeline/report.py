@@ -74,7 +74,7 @@ def format_release_notes(
 ) -> str:
     """ベンチマーク・検証結果・公開アセット一覧を含む Markdown リリースノートを生成する。"""
     lines: list[str] = [
-        f"## Wikipedia Dump `{lang}` (`{resolution.wiki}` / `{resolution.date}`)",
+        f"## Wikipedia `{lang}` ({resolution.date})",
         "",
         "### MySQL 9.7 LTS vs Rust `dump2sqlite` (`_fragile`)",
         "",

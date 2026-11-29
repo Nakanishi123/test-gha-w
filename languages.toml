@@ -3,7 +3,7 @@ repo = "Nakanishi123/test-gha-w"
 tools_tag = "tools-latest"
 tables = ["page", "redirect", "pagelinks", "linktarget", "categorylinks"]
 zstd_level = 3
-split_bytes = 1500000000
+split_bytes = 1900000000
 title_list_files = 2999
 
 [languages.en]

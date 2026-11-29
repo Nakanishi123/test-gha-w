@@ -17,7 +17,7 @@ class DefaultsConfig:
     tools_tag: str
     tables: list[str]
     zstd_level: int = 3
-    split_bytes: int = 1_500_000_000
+    split_bytes: int = 1_900_000_000
     title_list_files: int = 2999
 
 
@@ -111,7 +111,7 @@ def load_config(path: Path | str = Path("languages.toml")) -> PipelineConfig:
 
     # GitHub Releases の 2 GiB (2,147,483,648 バイト) 上限に対して十分な余裕を持たせる。
     split_bytes = _require_positive_int(
-        raw_defaults.get("split_bytes", 1_500_000_000), "defaults.split_bytes"
+        raw_defaults.get("split_bytes", 1_900_000_000), "defaults.split_bytes"
     )
     if split_bytes > MAX_SPLIT_BYTES:
         raise ValueError(f"defaults.split_bytes must be at most {MAX_SPLIT_BYTES}")

@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from wiki_pipeline.config import DefaultsConfig, LanguageConfig, PipelineConfig
-from wiki_pipeline.github_release import _run_gh, list_release_tags
+from wiki_pipeline.github_release import _run_gh, list_release_tags, require_tool_binaries
 from wiki_pipeline.mysql_exporter import MysqlConversionResult
 from wiki_pipeline.report import TableComparisonRow, _format_bytes, format_release_notes
 from wiki_pipeline.runner import run_language_pipeline
@@ -75,7 +75,7 @@ class TestRunnerAndReport(unittest.TestCase):
                         import_seconds=1.2,
                         export_seconds=0.8,
                         total_seconds=2.0,
-                        backend="duckdb",
+                        backend="tsv2sqlite",
                     ),
                 )
             ],
@@ -85,6 +85,7 @@ class TestRunnerAndReport(unittest.TestCase):
             title_list_seconds=0.1,
             uploaded_assets=[("ja-page.sqlite.zst", 2048)],
         )
+        self.assertTrue(notes.startswith("## Wikipedia `ja` (20261120)\n"))
         self.assertIn("4.00x", notes)
         self.assertIn("| `page` | 100 | 100 | YES |", notes)
         self.assertIn("`ja-page.sqlite.zst`", notes)
@@ -119,6 +120,9 @@ class TestRunnerAndReport(unittest.TestCase):
             tools_dir.mkdir()
             for binary_name in ("dump2sqlite", "sql2bin", "title_list"):
                 (tools_dir / binary_name).write_text("#!/bin/sh\n", encoding="utf-8")
+            self.assertNotIn("tsv2sqlite", require_tool_binaries(tools_dir))
+            (tools_dir / "tsv2sqlite").write_text("#!/bin/sh\n", encoding="utf-8")
+            self.assertIn("tsv2sqlite", require_tool_binaries(tools_dir))
 
             def fake_download(url: str, dest_path: Path, expected_sha1: str | None = None) -> Path:
                 dest_path.write_bytes(b"fake-gz")
@@ -134,7 +138,7 @@ class TestRunnerAndReport(unittest.TestCase):
                     import_seconds=0.1,
                     export_seconds=0.1,
                     total_seconds=0.2,
-                    backend="duckdb",
+                    backend="tsv2sqlite",
                 )
 
             def fake_run_timed(*command: str) -> float:
@@ -147,9 +151,11 @@ class TestRunnerAndReport(unittest.TestCase):
                     (Path(command_list[folder_index]) / "0.json").write_text("[]", encoding="utf-8")
                 return 0.05
 
+            published_titles: list[str] = []
             published_notes: list[str] = []
 
             def fake_publish(repo: str, tag: str, title: str, notes: str) -> None:
+                published_titles.append(title)
                 published_notes.append(notes)
 
             with (
@@ -177,6 +183,7 @@ class TestRunnerAndReport(unittest.TestCase):
                 )
 
             self.assertEqual(return_code, 0)
+            self.assertEqual(published_titles, ["ja-20261120"])
             self.assertEqual(len(published_notes), 1)
             self.assertIn("ERROR (`syntax error`)", published_notes[0])
             self.assertIn("`ja-parsed.sqlite.zst`", published_notes[0])

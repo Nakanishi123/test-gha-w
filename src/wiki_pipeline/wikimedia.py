@@ -2,20 +2,40 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
-import time
-import urllib.error
-import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path
+
+from wiki_pipeline.http_client import (
+    DEFAULT_USER_AGENT,
+    MAX_RETRY_AFTER_SECONDS,
+    RETRYABLE_HTTP_STATUS,
+    HttpNotFoundError,
+    download_file,
+    http_get_bytes,
+)
+from wiki_pipeline.http_client import (
+    compute_retry_delay as _compute_retry_delay,
+)
+
+__all__ = [
+    "DUMPS_BASE_URL",
+    "DEFAULT_USER_AGENT",
+    "MAX_RETRY_AFTER_SECONDS",
+    "RETRYABLE_HTTP_STATUS",
+    "DumpFileInfo",
+    "DumpResolution",
+    "HttpNotFoundError",
+    "_compute_retry_delay",
+    "download_file",
+    "http_get_bytes",
+    "parse_dump_dates_from_index",
+    "parse_dumpstatus",
+    "resolve_latest_dump",
+]
 
 DUMPS_BASE_URL = "https://dumps.wikimedia.org"
-DEFAULT_USER_AGENT = "test-gha-w/1.0 (https://github.com/Nakanishi123/test-gha-w)"
-RETRYABLE_HTTP_STATUS = frozenset({429, 500, 502, 503, 504})
-MAX_RETRY_AFTER_SECONDS = 60.0
 _DATE_LINK_PATTERN = re.compile(r'href=["\']?(\d{8})/?["\']?')
 
 
@@ -37,65 +57,6 @@ class DumpResolution:
     wiki: str
     date: str
     files: dict[str, DumpFileInfo]
-
-
-class HttpNotFoundError(FileNotFoundError):
-    """HTTP リソースが 404 Not Found を返した際に送出される例外。"""
-
-
-def _compute_retry_delay(attempt: int, base_delay: float, retry_after: str | None = None) -> float:
-    if retry_after is not None:
-        try:
-            parsed_delay = float(retry_after.strip())
-            if parsed_delay > 0:
-                return min(parsed_delay, MAX_RETRY_AFTER_SECONDS)
-        except ValueError:
-            pass
-    return base_delay * (2**attempt)
-
-
-def _sleep_for_retry(
-    error: Exception,
-    attempt: int,
-    retries: int,
-    base_delay: float,
-    sleep_function: Callable[[float], None],
-) -> None:
-    if isinstance(error, urllib.error.HTTPError) and error.code not in RETRYABLE_HTTP_STATUS:
-        raise error
-    if attempt >= retries:
-        return
-    retry_after = (
-        error.headers.get("Retry-After")
-        if isinstance(error, urllib.error.HTTPError) and error.headers
-        else None
-    )
-    sleep_function(_compute_retry_delay(attempt, base_delay, retry_after))
-
-
-def http_get_bytes(
-    url: str,
-    *,
-    retries: int = 5,
-    base_delay: float = 2.0,
-    timeout: float = 30.0,
-    user_agent: str = DEFAULT_USER_AGENT,
-    sleep_function: Callable[[float], None] = time.sleep,
-) -> bytes:
-    """適切な User-Agent を付与し、一時的な失敗に対して指数バックオフで `url` を取得する。"""
-    retryable = (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError)
-    last_error: Exception | None = None
-    for attempt in range(retries + 1):
-        request = urllib.request.Request(url, headers={"User-Agent": user_agent})
-        try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                return response.read()
-        except retryable as error:
-            if isinstance(error, urllib.error.HTTPError) and error.code == 404:
-                raise HttpNotFoundError(f"404 Not Found: {url}") from error
-            last_error = error
-            _sleep_for_retry(error, attempt, retries, base_delay, sleep_function)
-    raise RuntimeError(f"Failed to fetch {url} after {retries + 1} attempts") from last_error
 
 
 def parse_dump_dates_from_index(html: str) -> list[str]:
@@ -203,45 +164,3 @@ def resolve_latest_dump(
     raise RuntimeError(
         f"No completed dump found for {wiki} among recent dates: {', '.join(candidate_dates)}"
     )
-
-
-def download_file(
-    url: str,
-    dest_path: Path,
-    *,
-    expected_sha1: str | None = None,
-    retries: int = 5,
-    base_delay: float = 2.0,
-    timeout: float = 120.0,
-    chunk_size: int = 4 * 1024 * 1024,
-    user_agent: str = DEFAULT_USER_AGENT,
-    sleep_function: Callable[[float], None] = time.sleep,
-) -> Path:
-    """`url` を `dest_path` へストリーミングダウンロードし、必要なら SHA1 を検証する。"""
-    dest_path.parent.mkdir(parents=True, exist_ok=True)
-    part_path = dest_path.with_name(f"{dest_path.name}.part")
-    expected = expected_sha1.lower() if expected_sha1 else None
-    retryable = (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, ValueError)
-
-    last_error: Exception | None = None
-    for attempt in range(retries + 1):
-        request = urllib.request.Request(url, headers={"User-Agent": user_agent})
-        hasher = hashlib.sha1()
-        try:
-            with (
-                urllib.request.urlopen(request, timeout=timeout) as response,
-                part_path.open("wb") as output_file,
-            ):
-                while chunk := response.read(chunk_size):
-                    hasher.update(chunk)
-                    output_file.write(chunk)
-            actual_sha1 = hasher.hexdigest().lower()
-            if expected is not None and actual_sha1 != expected:
-                raise ValueError(f"SHA1 mismatch for {url}: expected {expected}, got {actual_sha1}")
-            part_path.replace(dest_path)
-            return dest_path
-        except retryable as error:
-            part_path.unlink(missing_ok=True)
-            last_error = error
-            _sleep_for_retry(error, attempt, retries, base_delay, sleep_function)
-    raise RuntimeError(f"Failed to download {url} after {retries + 1} attempts") from last_error
