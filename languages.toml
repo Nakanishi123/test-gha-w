@@ -1,0 +1,71 @@
+[defaults]
+repo = "Nakanishi123/test-gha-w"
+tools_tag = "tools-latest"
+tables = ["page", "redirect", "pagelinks", "linktarget", "categorylinks"]
+zstd_level = 3
+split_bytes = 1900000000
+title_list_files = 2999
+
+[languages.en]
+wiki = "enwiki"
+enabled = true
+
+[languages.de]
+wiki = "dewiki"
+enabled = true
+
+[languages.fr]
+wiki = "frwiki"
+enabled = true
+
+[languages.sv]
+wiki = "svwiki"
+enabled = true
+
+[languages.nl]
+wiki = "nlwiki"
+enabled = true
+
+[languages.es]
+wiki = "eswiki"
+enabled = true
+
+[languages.ru]
+wiki = "ruwiki"
+enabled = true
+
+[languages.it]
+wiki = "itwiki"
+enabled = true
+
+[languages.pl]
+wiki = "plwiki"
+enabled = true
+
+[languages.zh]
+wiki = "zhwiki"
+enabled = true
+
+[languages.ja]
+wiki = "jawiki"
+enabled = true
+
+[languages.uk]
+wiki = "ukwiki"
+enabled = true
+
+[languages.ar]
+wiki = "arwiki"
+enabled = true
+
+[languages.vi]
+wiki = "viwiki"
+enabled = true
+
+[languages.pt]
+wiki = "ptwiki"
+enabled = true
+
+[languages.fa]
+wiki = "fawiki"
+enabled = true
