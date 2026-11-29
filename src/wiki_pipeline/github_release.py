@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import subprocess
 import time
 from collections.abc import Callable
@@ -12,16 +11,18 @@ DEFAULT_TOOL_BINARIES = ("dump2sqlite", "sql2bin", "title_list")
 
 
 def _run_gh(
-    command_args: list[str],
+    command_arguments: list[str],
     *,
     retries: int = 3,
     base_delay: float = 2.0,
     sleep_function: Callable[[float], None] = time.sleep,
 ) -> subprocess.CompletedProcess[str]:
+    if retries < 0:
+        raise ValueError("retries must be non-negative")
     last_error: Exception | None = None
     for attempt in range(retries + 1):
         result = subprocess.run(
-            ["gh", *command_args],
+            ["gh", *command_arguments],
             text=True,
             capture_output=True,
             check=False,
@@ -29,39 +30,33 @@ def _run_gh(
         if result.returncode == 0:
             return result
         last_error = RuntimeError(
-            f"gh {' '.join(command_args)} failed (exit {result.returncode}): "
+            f"gh {' '.join(command_arguments)} failed (exit {result.returncode}): "
             f"{result.stderr.strip()}"
         )
-        if attempt >= retries:
-            raise last_error
-        sleep_function(base_delay * (2**attempt))
-    raise RuntimeError(f"gh {' '.join(command_args)} failed") from last_error
+        if attempt < retries:
+            sleep_function(base_delay * (2**attempt))
+    raise RuntimeError(
+        f"gh {' '.join(command_arguments)} failed after {retries + 1} attempts"
+    ) from last_error
 
 
 def list_release_tags(repo: str, *, include_drafts: bool = False) -> set[str]:
-    """`repo` に存在するリリースタグ名一覧を返す（既定ではドラフトを除外する）。"""
+    """`repo` に存在するリリースタグ名一覧を全ページ取得して返す（既定ではドラフトを除外する）。"""
+    jq_filter = (
+        '.[] | select(.tag_name != null and .tag_name != "") | .tag_name'
+        if include_drafts
+        else '.[] | select(.draft == false and .tag_name != null and .tag_name != "") | .tag_name'
+    )
     result = _run_gh(
         [
-            "release",
-            "list",
-            "--repo",
-            repo,
-            "--limit",
-            "1000",
-            "--json",
-            "tagName,isDraft",
+            "api",
+            "--paginate",
+            f"repos/{repo}/releases?per_page=100",
+            "--jq",
+            jq_filter,
         ]
     )
-    items = json.loads(result.stdout or "[]")
-    tags: set[str] = set()
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        tag = item.get("tagName")
-        is_draft = bool(item.get("isDraft", False))
-        if isinstance(tag, str) and (include_drafts or not is_draft):
-            tags.add(tag)
-    return tags
+    return {line.strip() for line in result.stdout.splitlines() if line.strip()}
 
 
 def ensure_draft_release(repo: str, tag: str, title: str, notes: str) -> None:

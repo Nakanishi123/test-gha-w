@@ -16,6 +16,10 @@ on:
         default: false
         type: boolean
 
+concurrency:
+  group: sync-wikimedia-dumps
+  cancel-in-progress: false
+
 jobs:
   plan:
     runs-on: ubuntu-latest
@@ -35,7 +39,9 @@ jobs:
         id: plan
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: uv run wiki-pipeline plan --config languages.toml --langs "${{ inputs.langs || 'all' }}" ${{ inputs.force && '--force' || '' }} --github-output "$GITHUB_OUTPUT"
+          INPUT_LANGS: ${{ inputs.langs || 'all' }}
+          INPUT_FORCE: ${{ inputs.force }}
+        run: uv run wiki-pipeline plan --config languages.toml --langs "$INPUT_LANGS" --force "$INPUT_FORCE" --github-output "$GITHUB_OUTPUT"
 
   sync:
     needs: plan
@@ -87,4 +93,6 @@ jobs:
       - name: Process language dump and publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: uv run --with duckdb wiki-pipeline run-lang --config languages.toml --lang "${{ matrix.target.lang }}" --date "${{ matrix.target.date }}" --tools-dir ./tools --work-dir ./work
+          TARGET_LANG: ${{ matrix.target.lang }}
+          TARGET_DATE: ${{ matrix.target.date }}
+        run: uv run --with duckdb wiki-pipeline run-lang --config languages.toml --lang "$TARGET_LANG" --date "$TARGET_DATE" --tools-dir ./tools --work-dir ./work

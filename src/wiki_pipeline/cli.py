@@ -13,6 +13,16 @@ from wiki_pipeline.runner import MysqlConnectionOptions, run_language_pipeline
 from wiki_pipeline.wikimedia import resolve_latest_dump
 
 
+def _parse_bool_flag(raw_value: str) -> bool:
+    """CLI 引数の真偽値文字列を `bool` へ変換する。"""
+    normalized = raw_value.strip().lower()
+    if normalized in {"true", "1", "yes", "on"}:
+        return True
+    if normalized in {"", "false", "0", "no", "off"}:
+        return False
+    raise argparse.ArgumentTypeError(f"Invalid boolean value: {raw_value!r}")
+
+
 def _write_github_outputs(output_path: Path, outputs: dict[str, str]) -> None:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with output_path.open("a", encoding="utf-8") as output_file:
@@ -100,7 +110,13 @@ def build_parser() -> argparse.ArgumentParser:
     plan_parser.add_argument("--config", type=Path, default=Path("languages.toml"))
     plan_parser.add_argument("--langs", default="all")
     plan_parser.add_argument("--date", default=None)
-    plan_parser.add_argument("--force", action="store_true")
+    plan_parser.add_argument(
+        "--force",
+        nargs="?",
+        const=True,
+        default=False,
+        type=_parse_bool_flag,
+    )
     plan_parser.add_argument("--github-output", type=Path, default=None)
     plan_parser.set_defaults(func=command_plan)
 

@@ -86,6 +86,41 @@ enabled = false
                 ["ja", "en"],
             )
 
+    def test_split_bytes_enforces_github_release_limit(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            toml_path = Path(temp_dir) / "languages.toml"
+            toml_path.write_text(
+                """
+[defaults]
+repo = "owner/repo"
+tools_tag = "tools-latest"
+tables = ["page"]
+split_bytes = 2000000000
+
+[languages.ja]
+wiki = "jawiki"
+""".strip(),
+                encoding="utf-8",
+            )
+            config = load_config(toml_path)
+            self.assertEqual(config.defaults.split_bytes, 2_000_000_000)
+
+            toml_path.write_text(
+                """
+[defaults]
+repo = "owner/repo"
+tools_tag = "tools-latest"
+tables = ["page"]
+split_bytes = 2000000001
+
+[languages.ja]
+wiki = "jawiki"
+""".strip(),
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                load_config(toml_path)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -28,6 +28,8 @@ def stage_table_for_parse(
     """`raw_sqlite_path` から namespace=0 の必要列のみを `staging_database_path` へ抽出する。"""
     if table not in STAGED_TABLES:
         return
+    if not raw_sqlite_path.is_file():
+        raise FileNotFoundError(f"Raw SQLite database not found: {raw_sqlite_path}")
 
     staging_database_path.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(staging_database_path)
@@ -35,6 +37,17 @@ def stage_table_for_parse(
         _configure_bulk_sqlite(connection)
         connection.execute("ATTACH DATABASE ? AS raw", (str(raw_sqlite_path),))
         try:
+            available_tables = [
+                str(row[0])
+                for row in connection.execute(
+                    "SELECT name FROM raw.sqlite_master WHERE type = 'table' ORDER BY name"
+                ).fetchall()
+            ]
+            if table not in available_tables:
+                found_tables = ", ".join(available_tables) if available_tables else "<none>"
+                raise RuntimeError(
+                    f"Expected table {table!r} in {raw_sqlite_path}, found: {found_tables}"
+                )
             connection.execute(f'DROP TABLE IF EXISTS main."{table}"')
             if table == "page":
                 connection.execute(

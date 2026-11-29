@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import io
 import json
 import unittest
+import urllib.error
+from email.message import Message
+from unittest.mock import patch
 
 from wiki_pipeline.wikimedia import (
     HttpNotFoundError,
+    _compute_retry_delay,
+    http_get_bytes,
     parse_dump_dates_from_index,
     parse_dumpstatus,
     resolve_latest_dump,
@@ -89,6 +95,38 @@ class TestWikimedia(unittest.TestCase):
 
         with self.assertRaises(RuntimeError):
             resolve_latest_dump("jawiki", REQUIRED_TABLES, date="20261120", fetcher=fake_fetch)
+
+    def test_retry_after_cap_and_retry_exhaustion_runtime_error(self) -> None:
+        self.assertEqual(_compute_retry_delay(0, 2.0, "12.5"), 12.5)
+        self.assertEqual(_compute_retry_delay(0, 2.0, "3600"), 60.0)
+
+        headers = Message()
+        headers["Retry-After"] = "3600"
+        http_error = urllib.error.HTTPError(
+            "https://dumps.wikimedia.org/jawiki/",
+            503,
+            "Service Unavailable",
+            headers,
+            io.BytesIO(b""),
+        )
+        recorded_sleeps: list[float] = []
+
+        try:
+            with (
+                patch("urllib.request.urlopen", side_effect=http_error),
+                self.assertRaises(RuntimeError) as raised,
+            ):
+                http_get_bytes(
+                    "https://dumps.wikimedia.org/jawiki/",
+                    retries=1,
+                    base_delay=2.0,
+                    sleep_function=recorded_sleeps.append,
+                )
+        finally:
+            http_error.close()
+
+        self.assertEqual(recorded_sleeps, [60.0])
+        self.assertIs(raised.exception.__cause__, http_error)
 
 
 if __name__ == "__main__":

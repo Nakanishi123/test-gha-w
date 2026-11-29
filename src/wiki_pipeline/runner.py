@@ -79,6 +79,10 @@ def _process_table(context: _RunContext, table: str, file_info: DumpFileInfo) ->
         rust_result = convert_sql_gz_via_dump2sqlite(
             context.tool_binaries["dump2sqlite"], sql_gz_path, fragile_sqlite, table
         )
+        if rust_result.table != table:
+            raise RuntimeError(
+                f"Expected dump2sqlite output table {table!r}, got {rust_result.table!r}"
+            )
         if context.skip_mysql:
             stage_table_for_parse(fragile_sqlite, context.staging_database, table)
         _compress_upload_and_delete(context, fragile_sqlite, f"{lang}-{table}_fragile.sqlite")
@@ -97,6 +101,10 @@ def _process_table(context: _RunContext, table: str, file_info: DumpFileInfo) ->
         mysql_result = convert_sql_gz_via_mysql(
             sql_gz_path, mysql_sqlite, table, **asdict(context.mysql_options)
         )
+        if mysql_result.table != table:
+            raise RuntimeError(
+                f"Expected MySQL conversion table {table!r}, got {mysql_result.table!r}"
+            )
         stage_table_for_parse(mysql_sqlite, context.staging_database, table)
         _compress_upload_and_delete(
             context, mysql_sqlite, f"{lang}-{table}.sqlite", remove_source=True

@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import sqlite3
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from wiki_pipeline.config import DefaultsConfig, LanguageConfig, PipelineConfig
+from wiki_pipeline.github_release import _run_gh, list_release_tags
 from wiki_pipeline.mysql_exporter import MysqlConversionResult
-from wiki_pipeline.report import TableComparisonRow, format_release_notes
+from wiki_pipeline.report import TableComparisonRow, _format_bytes, format_release_notes
 from wiki_pipeline.runner import run_language_pipeline
 from wiki_pipeline.rust_converter import RustConversionResult
 from wiki_pipeline.wikimedia import DumpFileInfo, DumpResolution
@@ -178,6 +180,43 @@ class TestRunnerAndReport(unittest.TestCase):
             self.assertEqual(len(published_notes), 1)
             self.assertIn("ERROR (`syntax error`)", published_notes[0])
             self.assertIn("`ja-parsed.sqlite.zst`", published_notes[0])
+
+    def test_list_release_tags_paginates_and_format_bytes_boundaries(self) -> None:
+        self.assertEqual(_format_bytes(512), "512 B")
+        self.assertEqual(_format_bytes(2048), "2.00 KiB")
+        self.assertEqual(_format_bytes(1024**3), "1.00 GiB")
+
+        fake_result = subprocess.CompletedProcess(
+            args=["gh"],
+            returncode=0,
+            stdout="en-20261120\nja-20261120\n\nfr-20261120\n",
+            stderr="",
+        )
+        with patch(
+            "wiki_pipeline.github_release.subprocess.run", return_value=fake_result
+        ) as mocked:
+            tags = list_release_tags("owner/repo")
+        self.assertEqual(tags, {"en-20261120", "ja-20261120", "fr-20261120"})
+        invoked_command = mocked.call_args.args[0]
+        self.assertEqual(
+            invoked_command[:4],
+            ["gh", "api", "--paginate", "repos/owner/repo/releases?per_page=100"],
+        )
+
+        failed_result = subprocess.CompletedProcess(
+            args=["gh"], returncode=1, stdout="", stderr="boom"
+        )
+        with (
+            patch("wiki_pipeline.github_release.subprocess.run", return_value=failed_result),
+            self.assertRaises(RuntimeError) as raised,
+        ):
+            _run_gh(
+                ["api", "rate_limit"],
+                retries=1,
+                base_delay=0.0,
+                sleep_function=lambda _: None,
+            )
+        self.assertIsNotNone(raised.exception.__cause__)
 
 
 if __name__ == "__main__":

@@ -21,12 +21,14 @@ class TableComparisonRow:
 
 
 def _format_bytes(byte_count: int) -> str:
-    value = float(byte_count)
-    for unit in ("B", "KiB", "MiB", "GiB"):
-        if value < 1024.0 or unit == "GiB":
-            return f"{value:.2f} {unit}" if unit != "B" else f"{int(value)} B"
+    if byte_count < 1024:
+        return f"{byte_count} B"
+    value = float(byte_count) / 1024.0
+    for unit in ("KiB", "MiB"):
+        if value < 1024.0:
+            return f"{value:.2f} {unit}"
         value /= 1024.0
-    return f"{byte_count} B"
+    return f"{value:.2f} GiB"
 
 
 def _format_comparison_row(row: TableComparisonRow) -> str:

@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from wiki_pipeline.cli import main
+from wiki_pipeline.cli import build_parser, main
 from wiki_pipeline.parse import finalize_parsed_db, stage_table_for_parse
 from wiki_pipeline.wikimedia import DumpFileInfo, DumpResolution
 
@@ -216,6 +216,28 @@ class TestParseAndCli(unittest.TestCase):
                 json.loads(output_values["matrix"]),
                 [{"lang": "ja", "wiki": "jawiki", "date": "20261120"}],
             )
+
+    def test_stage_table_missing_raises_clear_error(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            raw_path = _create_sqlite_table(
+                root / "wrong.sqlite",
+                "CREATE TABLE other (id INTEGER)",
+                "INSERT INTO other VALUES (?)",
+                [(1,)],
+            )
+            with self.assertRaises(RuntimeError) as raised:
+                stage_table_for_parse(raw_path, root / "staging.sqlite", "page")
+            self.assertIn("Expected table 'page'", str(raised.exception))
+            self.assertIn("other", str(raised.exception))
+
+    def test_cli_plan_force_flag_variants(self) -> None:
+        parser = build_parser()
+        self.assertFalse(parser.parse_args(["plan"]).force)
+        self.assertTrue(parser.parse_args(["plan", "--force"]).force)
+        self.assertTrue(parser.parse_args(["plan", "--force", "true"]).force)
+        self.assertFalse(parser.parse_args(["plan", "--force", "false"]).force)
+        self.assertFalse(parser.parse_args(["plan", "--force", ""]).force)
 
 
 if __name__ == "__main__":

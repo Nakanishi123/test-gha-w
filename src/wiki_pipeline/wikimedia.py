@@ -15,6 +15,7 @@ from pathlib import Path
 DUMPS_BASE_URL = "https://dumps.wikimedia.org"
 DEFAULT_USER_AGENT = "test-gha-w/1.0 (https://github.com/Nakanishi123/test-gha-w)"
 RETRYABLE_HTTP_STATUS = frozenset({429, 500, 502, 503, 504})
+MAX_RETRY_AFTER_SECONDS = 60.0
 _DATE_LINK_PATTERN = re.compile(r'href=["\']?(\d{8})/?["\']?')
 
 
@@ -45,30 +46,31 @@ class HttpNotFoundError(FileNotFoundError):
 def _compute_retry_delay(attempt: int, base_delay: float, retry_after: str | None = None) -> float:
     if retry_after is not None:
         try:
-            parsed = float(retry_after.strip())
-            if parsed > 0:
-                return parsed
+            parsed_delay = float(retry_after.strip())
+            if parsed_delay > 0:
+                return min(parsed_delay, MAX_RETRY_AFTER_SECONDS)
         except ValueError:
             pass
     return base_delay * (2**attempt)
 
 
-def _wait_before_retry(
+def _sleep_for_retry(
     error: Exception,
     attempt: int,
     retries: int,
     base_delay: float,
     sleep_function: Callable[[float], None],
 ) -> None:
-    if isinstance(error, urllib.error.HTTPError):
-        if error.code not in RETRYABLE_HTTP_STATUS or attempt >= retries:
-            raise error
-        retry_after = error.headers.get("Retry-After") if error.headers else None
-        sleep_function(_compute_retry_delay(attempt, base_delay, retry_after))
-        return
-    if attempt >= retries:
+    if isinstance(error, urllib.error.HTTPError) and error.code not in RETRYABLE_HTTP_STATUS:
         raise error
-    sleep_function(_compute_retry_delay(attempt, base_delay))
+    if attempt >= retries:
+        return
+    retry_after = (
+        error.headers.get("Retry-After")
+        if isinstance(error, urllib.error.HTTPError) and error.headers
+        else None
+    )
+    sleep_function(_compute_retry_delay(attempt, base_delay, retry_after))
 
 
 def http_get_bytes(
@@ -82,6 +84,7 @@ def http_get_bytes(
 ) -> bytes:
     """適切な User-Agent を付与し、一時的な失敗に対して指数バックオフで `url` を取得する。"""
     retryable = (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError)
+    last_error: Exception | None = None
     for attempt in range(retries + 1):
         request = urllib.request.Request(url, headers={"User-Agent": user_agent})
         try:
@@ -90,8 +93,9 @@ def http_get_bytes(
         except retryable as error:
             if isinstance(error, urllib.error.HTTPError) and error.code == 404:
                 raise HttpNotFoundError(f"404 Not Found: {url}") from error
-            _wait_before_retry(error, attempt, retries, base_delay, sleep_function)
-    raise AssertionError("unreachable")
+            last_error = error
+            _sleep_for_retry(error, attempt, retries, base_delay, sleep_function)
+    raise RuntimeError(f"Failed to fetch {url} after {retries + 1} attempts") from last_error
 
 
 def parse_dump_dates_from_index(html: str) -> list[str]:
@@ -219,6 +223,7 @@ def download_file(
     expected = expected_sha1.lower() if expected_sha1 else None
     retryable = (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, ValueError)
 
+    last_error: Exception | None = None
     for attempt in range(retries + 1):
         request = urllib.request.Request(url, headers={"User-Agent": user_agent})
         hasher = hashlib.sha1()
@@ -237,5 +242,6 @@ def download_file(
             return dest_path
         except retryable as error:
             part_path.unlink(missing_ok=True)
-            _wait_before_retry(error, attempt, retries, base_delay, sleep_function)
-    raise AssertionError("unreachable")
+            last_error = error
+            _sleep_for_retry(error, attempt, retries, base_delay, sleep_function)
+    raise RuntimeError(f"Failed to download {url} after {retries + 1} attempts") from last_error
