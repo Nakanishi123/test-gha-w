@@ -139,6 +139,7 @@ def run_finalize_language(
                 decompressed_path = lang_work_dir / f"{lang}-{table}-ns0.sqlite"
                 decompressed_path.unlink(missing_ok=True)
                 decompress_zst_parts([compressed_path], decompressed_path)
+                compressed_path.unlink(missing_ok=True)
                 ns0_databases[table] = decompressed_path
 
         graph_result = build_and_upload_graph_artifacts(

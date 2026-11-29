@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from collections.abc import Mapping
 from pathlib import Path
@@ -12,6 +13,7 @@ from wiki_pipeline.parse_staging import (
     stage_table_for_parse,
     table_columns,
 )
+from wiki_pipeline.progress import log_progress
 
 __all__ = ["STAGED_TABLES", "finalize_parsed_db", "stage_table_for_parse"]
 
@@ -44,6 +46,7 @@ def _attach_split_staging_databases(
 def _execute_parse_joins(
     connection: sqlite3.Connection,
     schemas: dict[str, str],
+    work_dir: Path,
 ) -> tuple[int, int]:
     """`schemas` で指定された 4 テーブルから `page_redirect` と `pagelinks_id` を生成する。"""
     page_schema = schemas["page"]
@@ -54,6 +57,7 @@ def _execute_parse_joins(
     for temp_table in ("redirect_id", "page_redirect", "linktarget_id", "pagelinks_id"):
         connection.execute(f"DROP TABLE IF EXISTS main.{temp_table}")
 
+    log_progress("[parse] Building idx_page_title and idx_lt_title...", work_dir=work_dir)
     connection.execute(
         f"CREATE INDEX IF NOT EXISTS {page_schema}.idx_page_title ON page (page_title)"
     )
@@ -61,6 +65,7 @@ def _execute_parse_joins(
         f"CREATE INDEX IF NOT EXISTS {linktarget_schema}.idx_lt_title ON linktarget (lt_title)"
     )
 
+    log_progress("[parse] Building redirect_id...", work_dir=work_dir)
     if "rd_title" in table_columns(connection, redirect_schema, "redirect"):
         connection.execute(
             f"CREATE INDEX IF NOT EXISTS {redirect_schema}.idx_rd_title ON redirect (rd_title)"
@@ -80,7 +85,9 @@ def _execute_parse_joins(
             f"ON redirect.rd_target_id = linktarget.lt_id "
             f"INNER JOIN {page_schema}.page AS page ON linktarget.lt_title = page.page_title"
         )
+    connection.execute("CREATE INDEX IF NOT EXISTS main.idx_rd_from ON redirect_id (rd_from_id)")
 
+    log_progress("[parse] Building page_redirect...", work_dir=work_dir)
     connection.execute(
         f"CREATE TABLE main.page_redirect AS "
         f"SELECT page.page_id, page.page_title, page.page_is_redirect, "
@@ -91,6 +98,9 @@ def _execute_parse_joins(
         f"OR (page.page_is_redirect = 1 AND redirect_id.rd_to_id IS NOT NULL)"
     )
     connection.execute("CREATE INDEX IF NOT EXISTS main.idx_page_id ON page_redirect (page_id)")
+    connection.execute("CREATE INDEX IF NOT EXISTS main.idx_pr_title ON page_redirect (page_title)")
+
+    log_progress("[parse] Building linktarget_id and idx_lt_from_id...", work_dir=work_dir)
     connection.execute(
         f"CREATE TABLE main.linktarget_id AS "
         f"SELECT lt_id AS lt_from_id, page_redirect.page_id AS lt_to_id "
@@ -99,20 +109,27 @@ def _execute_parse_joins(
         f"ON linktarget.lt_title = page_redirect.page_title"
     )
     connection.execute(
+        "CREATE INDEX IF NOT EXISTS main.idx_lt_from_id ON linktarget_id (lt_from_id)"
+    )
+
+    log_progress("[parse] Building pagelinks_id...", work_dir=work_dir)
+    # linktarget_id.lt_to_id は既に page_redirect と INNER JOIN 済みのため再結合不要。
+    connection.execute(
         f"CREATE TABLE main.pagelinks_id AS "
         f"SELECT pl_from AS pl_from_id, linktarget_id.lt_to_id AS pl_to_id "
         f"FROM {pagelinks_schema}.pagelinks AS pagelinks "
         f"INNER JOIN main.linktarget_id AS linktarget_id "
         f"ON pagelinks.pl_target_id = linktarget_id.lt_from_id "
         f"INNER JOIN main.page_redirect AS parent_from "
-        f"ON pagelinks.pl_from = parent_from.page_id "
-        f"INNER JOIN main.page_redirect AS parent_to "
-        f"ON linktarget_id.lt_to_id = parent_to.page_id"
+        f"ON pagelinks.pl_from = parent_from.page_id"
     )
+    log_progress("[parse] Building idx_pl_to_id...", work_dir=work_dir)
     connection.execute("CREATE INDEX IF NOT EXISTS main.idx_pl_to_id ON pagelinks_id (pl_to_id)")
+    log_progress("[parse] Building idx_pl_from_id...", work_dir=work_dir)
     connection.execute(
         "CREATE INDEX IF NOT EXISTS main.idx_pl_from_id ON pagelinks_id (pl_from_id)"
     )
+    connection.execute("DROP INDEX IF EXISTS main.idx_pr_title")
 
     page_redirect_row = connection.execute("SELECT COUNT(*) FROM main.page_redirect").fetchone()
     pagelinks_id_row = connection.execute("SELECT COUNT(*) FROM main.pagelinks_id").fetchone()
@@ -128,6 +145,8 @@ def finalize_parsed_db(
 ) -> dict[str, int]:
     """単一またはテーブル分割済みのステージング DB から `{lang}-parsed.sqlite` を構築する。"""
     output_parsed_path.parent.mkdir(parents=True, exist_ok=True)
+    work_parent = output_parsed_path.parent.resolve()
+    os.environ["SQLITE_TMPDIR"] = str(work_parent)
     is_split_mode = isinstance(staging_source, Mapping)
     if is_split_mode:
         output_parsed_path.unlink(missing_ok=True)
@@ -158,7 +177,9 @@ def finalize_parsed_db(
                 )
             schemas = {table: "main" for table in STAGED_TABLES}
 
-        page_redirect_count, pagelinks_id_count = _execute_parse_joins(connection, schemas)
+        page_redirect_count, pagelinks_id_count = _execute_parse_joins(
+            connection, schemas, work_parent
+        )
         for drop_table in ("redirect_id", "linktarget_id"):
             connection.execute(f"DROP TABLE IF EXISTS main.{drop_table}")
         if not is_split_mode:
@@ -168,6 +189,10 @@ def finalize_parsed_db(
         for schema_name in attached_schemas:
             connection.execute(f"DETACH DATABASE {schema_name}")
         attached_schemas.clear()
+        if isinstance(staging_source, Mapping):
+            for attached_path in staging_source.values():
+                Path(attached_path).unlink(missing_ok=True)
+        log_progress("[parse] Running VACUUM (page_size=32768)...", work_dir=work_parent)
         connection.execute("PRAGMA page_size = 32768")
         connection.execute("VACUUM")
     finally:
