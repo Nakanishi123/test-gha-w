@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          python-version: "3.15"
+
+      - name: Lint with ruff
+        run: uv run --group ci ruff check .
+
+      - name: Check formatting with ruff
+        run: uv run --group ci ruff format --check .
+
+      - name: Run unit tests
+        run: uv run --group ci pytest -v
